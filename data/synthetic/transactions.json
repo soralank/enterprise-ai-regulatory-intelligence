@@ -5,12 +5,13 @@
   "description": "Fictional transaction records for AI platform testing",
   "transactions": [
     {
-      "uti": "TXN-1001",
+      "uti": "TXN1001",
       "reporting_entity": "NORTHSTAR-01",
       "counterparty_id": "CP-101",
       "other_counterparty_id": "CP-201",
       "responsible_submitting_entity": "NORTHSTAR-OPS-01",
       "instrument_type": "SWAP",
+      "asset_class": "IR",
       "trade_timestamp": "2026-12-01",
       "settlement_date": "2026-12-03",
       "notional_amount": 1500000,
@@ -19,12 +20,13 @@
       "source_system": "TRADE-SYSTEM-A"
     },
     {
-      "uti": "TXN-1002",
+      "uti": "TXN1002",
       "reporting_entity": "NORTHSTAR-01",
       "counterparty_id": "CP-102",
       "other_counterparty_id": "CP-202",
       "responsible_submitting_entity": "NORTHSTAR-OPS-01",
       "instrument_type": "OPTION",
+      "asset_class": "FX",
       "trade_timestamp": "2026-12-02",
       "settlement_date": "2026-12-04",
       "notional_amount": -500000,
@@ -33,12 +35,13 @@
       "source_system": "TRADE-SYSTEM-A"
     },
     {
-      "uti": "TXN-1003",
+      "uti": "TXN1003",
       "reporting_entity": "NORTHSTAR-02",
       "counterparty_id": "CP-103",
       "other_counterparty_id": "CP-203",
       "responsible_submitting_entity": "NORTHSTAR-OPS-02",
       "instrument_type": "FUTURE",
+      "asset_class": "CO",
       "trade_timestamp": "2026-12-03",
       "settlement_date": "2026-12-02",
       "notional_amount": 750000,
@@ -47,12 +50,13 @@
       "source_system": "TRADE-SYSTEM-B"
     },
     {
-      "uti": "TXN-1004",
+      "uti": "TXN1004",
       "reporting_entity": "NORTHSTAR-01",
       "counterparty_id": "CP-104",
       "other_counterparty_id": "CP-204",
       "responsible_submitting_entity": "NORTHSTAR-OPS-01",
       "instrument_type": "SWAP",
+      "asset_class": "IR",
       "trade_timestamp": "2026-12-04",
       "settlement_date": "2026-12-06",
       "notional_amount": 250000,
@@ -61,12 +65,13 @@
       "source_system": "TRADE-SYSTEM-A"
     },
     {
-      "uti": "TXN-1005",
+      "uti": "TXN1005",
       "reporting_entity": "NORTHSTAR-02",
       "counterparty_id": "CP-105",
       "other_counterparty_id": "CP-205",
       "responsible_submitting_entity": "NORTHSTAR-OPS-02",
       "instrument_type": "OPTION",
+      "asset_class": "FX",
       "trade_timestamp": "2026-12-05",
       "settlement_date": "2026-12-08",
       "notional_amount": 300000,
@@ -75,12 +80,13 @@
       "source_system": "TRADE-SYSTEM-B"
     },
     {
-      "uti": "TXN-1006",
+      "uti": "TXN1006",
       "reporting_entity": "NORTHSTAR-01",
       "counterparty_id": "UNKNOWN",
       "other_counterparty_id": "CP-206",
       "responsible_submitting_entity": "NORTHSTAR-OPS-01",
       "instrument_type": "FUTURE",
+      "asset_class": "CO",
       "trade_timestamp": "2026-12-06",
       "settlement_date": "2026-12-08",
       "notional_amount": 450000,
@@ -89,12 +95,13 @@
       "source_system": "TRADE-SYSTEM-A"
     },
     {
-      "uti": "TXN-1007",
+      "uti": "TXN1007",
       "reporting_entity": "NORTHSTAR-02",
       "counterparty_id": "CP-107",
       "other_counterparty_id": "CP-207",
       "responsible_submitting_entity": "NORTHSTAR-OPS-02",
       "instrument_type": "SWAP",
+      "asset_class": "IR",
       "trade_timestamp": "2026-12-07",
       "settlement_date": "2026-12-09",
       "notional_amount": 900000,
@@ -103,12 +110,13 @@
       "source_system": "TRADE-SYSTEM-B"
     },
     {
-      "uti": "TXN-1007",
+      "uti": "TXN1007",
       "reporting_entity": "NORTHSTAR-02",
       "counterparty_id": "CP-107",
       "other_counterparty_id": "CP-207",
       "responsible_submitting_entity": "NORTHSTAR-OPS-02",
       "instrument_type": "SWAP",
+      "asset_class": "IR",
       "trade_timestamp": "2026-12-07",
       "settlement_date": "2026-12-09",
       "notional_amount": 900000,

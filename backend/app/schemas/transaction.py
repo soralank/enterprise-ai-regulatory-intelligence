@@ -2,7 +2,9 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.app.schemas.validation import TransactionValidationResponse
 
 
 class TransactionInput(BaseModel):
@@ -21,6 +23,7 @@ class TransactionInput(BaseModel):
     other_counterparty_id: str
     responsible_submitting_entity: str
     instrument_type: str
+    asset_class: str
 
     trade_timestamp: date
     settlement_date: date
@@ -32,7 +35,10 @@ class TransactionInput(BaseModel):
     source_system: str
 
 
-class TransactionPreviewResponse(BaseModel):
-    uti: str
-    status: str
-    message: str
+TransactionPreviewResponse = TransactionValidationResponse
+
+
+class TransactionBatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transactions: list[TransactionInput] = Field(min_length=1)

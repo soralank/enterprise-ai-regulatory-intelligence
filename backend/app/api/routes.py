@@ -1,9 +1,19 @@
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.app.schemas.transaction import (
+    TransactionBatchInput,
     TransactionInput,
     TransactionPreviewResponse,
+)
+from backend.app.schemas.validation import (
+    TransactionValidationResponse,
+    UTIGenerationResponse,
+)
+from backend.app.services.validation import validate_transactions
+from backend.app.services.uti_generation import (
+    UTIGenerationRateLimitExceeded,
+    generate_uti,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Transactions"])
@@ -17,18 +27,39 @@ router = APIRouter(prefix="/api/v1", tags=["Transactions"])
 def preview_transaction(
     transaction: TransactionInput,
 ) -> TransactionPreviewResponse:
-    """
-    Validate the transaction's request structure.
+    return validate_transactions([transaction])[0]
 
-    This endpoint does not persist data or perform
-    regulatory business validation yet.
-    """
 
-    return TransactionPreviewResponse(
-        uti=transaction.uti,
-        status="SCHEMA_VALID",
-        message=(
-            "Transaction passed structural validation. "
-            "Business validation is not implemented yet."
-        ),
-    )
+@router.post(
+    "/transactions/validate",
+    response_model=list[TransactionValidationResponse],
+    status_code=status.HTTP_200_OK,
+)
+def validate_transaction_batch(
+    batch: TransactionBatchInput,
+) -> list[TransactionValidationResponse]:
+    return validate_transactions(batch.transactions)
+
+
+@router.post(
+    "/utis/generate",
+    response_model=UTIGenerationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def generate_transaction_uti(request: Request) -> UTIGenerationResponse:
+    if request.client is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Client address is unavailable.",
+        )
+
+    try:
+        uti = generate_uti(request.client.host)
+    except UTIGenerationRateLimitExceeded as error:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="UTI generation is limited to five requests per hour per IP.",
+            headers={"Retry-After": str(error.retry_after_seconds)},
+        ) from error
+
+    return UTIGenerationResponse(uti=uti)

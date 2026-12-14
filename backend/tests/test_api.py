@@ -8,12 +8,13 @@ client = TestClient(app)
 
 def valid_transaction():
     return {
-        "uti": "TXN-2001",
+        "uti": "TXN2001",
         "reporting_entity": "NORTHSTAR-01",
         "counterparty_id": "CP-201",
         "other_counterparty_id": "CP-301",
         "responsible_submitting_entity": "NORTHSTAR-OPS-01",
         "instrument_type": "SWAP",
+        "asset_class": "IR",
         "trade_timestamp": "2026-12-01",
         "settlement_date": "2026-12-03",
         "notional_amount": 1500000,
@@ -37,8 +38,9 @@ def test_valid_transaction_schema():
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "SCHEMA_VALID"
-    assert response.json()["uti"] == "TXN-2001"
+    assert response.json()["status"] == "VALID"
+    assert response.json()["uti"] == "TXN2001"
+    assert response.json()["exceptions"] == []
 
 
 def test_missing_required_field():
@@ -53,9 +55,9 @@ def test_missing_required_field():
     assert response.status_code == 422
 
 
-def test_negative_notional_passes_schema_validation():
+def test_negative_notional_returns_structured_validation_exception():
     transaction = valid_transaction()
-    transaction["uti"] = "TXN-2003"
+    transaction["uti"] = "TXN2003"
     transaction["notional_amount"] = -500000
 
     response = client.post(
@@ -64,7 +66,163 @@ def test_negative_notional_passes_schema_validation():
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "SCHEMA_VALID"
+    assert response.json()["status"] == "INVALID"
+    assert response.json()["exceptions"] == [
+        {
+            "code": "NOTIONAL_NOT_POSITIVE",
+            "severity": "ERROR",
+            "field": "notional_amount",
+            "message": "Notional amount must be greater than zero.",
+        }
+    ]
+
+
+def test_zero_notional_is_invalid():
+    transaction = valid_transaction()
+
+    transaction["notional_amount"] = 0
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["exceptions"][0]["code"] == "NOTIONAL_NOT_POSITIVE"
+
+
+def test_batch_validation_allows_the_same_counterparty_pair_in_either_order():
+    first = valid_transaction()
+    second = valid_transaction()
+    second["counterparty_id"], second["other_counterparty_id"] = (
+        second["other_counterparty_id"],
+        second["counterparty_id"],
+    )
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": [first, second]},
+    )
+
+    assert response.status_code == 200
+    assert [result["status"] for result in response.json()] == ["VALID", "VALID"]
+
+
+def test_batch_validation_rejects_reuse_with_exactly_one_counterparty_changed():
+    first = valid_transaction()
+    second = valid_transaction()
+    second["other_counterparty_id"] = "CP-401"
+    second["notional_amount"] = 100
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": [first, second]},
+    )
+
+    assert response.status_code == 200
+    results = response.json()
+    assert [result["status"] for result in results] == ["INVALID", "INVALID"]
+    assert [
+        exception["code"] for result in results for exception in result["exceptions"]
+    ] == ["UTI_COUNTERPARTY_CONFLICT", "UTI_COUNTERPARTY_CONFLICT"]
+
+
+def test_batch_validation_allows_reuse_with_a_disjoint_counterparty_pair():
+    first = valid_transaction()
+    second = valid_transaction()
+    second["counterparty_id"] = "CP-401"
+    second["other_counterparty_id"] = "CP-402"
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": [first, second]},
+    )
+
+    assert response.status_code == 200
+    assert [result["status"] for result in response.json()] == ["VALID", "VALID"]
+
+
+def test_uti_must_be_ascii_alphanumeric():
+    transaction = valid_transaction()
+    transaction["uti"] = "TXN2001-"
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["exceptions"][0]["code"] == "UTI_FORMAT_INVALID"
+
+
+def test_asset_class_must_be_supported():
+    transaction = valid_transaction()
+    transaction["asset_class"] = "EQ"
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["exceptions"][0]["code"] == "ASSET_CLASS_INVALID"
+
+
+def test_uti_generation_is_alphanumeric_and_limited_to_five_per_hour():
+    responses = [
+        client.post("/api/v1/utis/generate")
+        for _ in range(6)
+    ]
+
+    assert all(response.status_code == 201 for response in responses[:5])
+    generated_utis = [response.json()["uti"] for response in responses[:5]]
+    assert all(
+        len(uti) == 20 and uti.isascii() and uti.isalnum()
+        for uti in generated_utis
+    )
+    assert len(set(generated_utis)) == 5
+    assert responses[5].status_code == 429
+    assert 1 <= int(responses[5].headers["Retry-After"]) <= 3600
+
+
+def test_validation_reports_mandatory_counterparty_currency_and_date_failures():
+    transaction = valid_transaction()
+    transaction.update(
+        {
+            "reporting_entity": " ",
+            "counterparty_id": "UNKNOWN",
+            "other_counterparty_id": "CP-301",
+            "currency": "XYZ",
+            "settlement_date": "2026-11-30",
+        }
+    )
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    exceptions = response.json()["exceptions"]
+    assert [exception["code"] for exception in exceptions] == [
+        "REQUIRED_ATTRIBUTE_MISSING",
+        "COUNTERPARTY_UNKNOWN",
+        "CURRENCY_INVALID",
+        "SETTLEMENT_BEFORE_TRADE",
+    ]
+    assert all(exception["severity"] == "ERROR" for exception in exceptions)
+
+
+def test_identical_counterparties_are_invalid():
+    transaction = valid_transaction()
+    transaction["other_counterparty_id"] = transaction["counterparty_id"]
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["exceptions"][0]["code"] == "COUNTERPARTIES_IDENTICAL"
 
 
 def test_unexpected_field_is_rejected():

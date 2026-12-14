@@ -3,6 +3,7 @@ fastapi
 uvicorn[standard]
 pydantic
 pydantic-settings
+pycountry
 python-dotenv
 pytest
 httpx
