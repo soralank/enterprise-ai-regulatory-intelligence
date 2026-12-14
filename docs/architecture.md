@@ -90,7 +90,7 @@ Responsibilities:
 
 - Execute deterministic business rules.
 - Identify blank mandatory reporting attributes.
-- Detect conflicting UTI/counterparty reuse within a submitted batch.
+- Detect identical duplicate submissions and conflicting UTI/counterparty reuse within a submitted batch.
 - Reject unknown or identical counterparties.
 - Validate UTI ASCII alphanumeric format and counterparty-pair reuse.
 - Validate asset class codes (`CO` commodities, `FX` foreign exchange, `IR` interest rates).
@@ -98,7 +98,7 @@ Responsibilities:
 - Require settlement date on or after trade date.
 - Produce structured validation failures.
 
-Each validation failure contains a stable code, severity, field, and message. The preview endpoint validates one transaction; the batch validation endpoint checks UTI reuse across the submitted records. The same UTI is allowed with the same unordered counterparty pair or a disjoint pair, but not when exactly one counterparty changes. This check is limited to each submitted batch; no persistent transaction registry exists yet. Validation is deterministic and does not infer a counterparty registry that is not present in the transaction schema.
+Each validation failure contains a stable code, severity, field, and message. The preview endpoint validates one transaction; the batch validation endpoint detects identical transaction payloads and checks UTI reuse across the submitted records. The same UTI is allowed with the same unordered counterparty pair or a disjoint pair, but not when exactly one counterparty changes. These checks are limited to each submitted batch; no persistent transaction registry exists yet. Validation is deterministic and does not infer a counterparty registry that is not present in the transaction schema.
 
 The UTI generation endpoint returns a unique 20-character uppercase alphanumeric value and allows at most five requests per source IP in a rolling hour. Generated identifiers and limiter counts are process-local and in-memory; they reset on restart and are not shared across workers. The generator does not check identifiers already issued by external systems because no persistent UTI registry exists yet.
 

@@ -28,11 +28,21 @@ ASSET_CLASSES = frozenset({"CO", "FX", "IR"})
 def validate_transactions(
     transactions: Sequence[TransactionInput],
 ) -> list[TransactionValidationResponse]:
+    duplicate_submission_indices = _find_duplicate_submissions(transactions)
     conflicting_uti_indices = _find_uti_counterparty_conflicts(transactions)
     results: list[TransactionValidationResponse] = []
 
     for index, transaction in enumerate(transactions):
         exceptions = _validate_transaction(transaction)
+        if index in duplicate_submission_indices:
+            exceptions.append(
+                _exception(
+                    ValidationCode.DUPLICATE_SUBMISSION,
+                    "uti",
+                    "An identical transaction submission appears more than once "
+                    "in this batch.",
+                )
+            )
         if index in conflicting_uti_indices:
             exceptions.append(
                 _exception(
@@ -58,6 +68,23 @@ def validate_transactions(
         )
 
     return results
+
+
+def _find_duplicate_submissions(
+    transactions: Sequence[TransactionInput],
+) -> set[int]:
+    indices_by_submission: dict[tuple[object, ...], list[int]] = {}
+
+    for index, transaction in enumerate(transactions):
+        submission = tuple(transaction.model_dump().values())
+        indices_by_submission.setdefault(submission, []).append(index)
+
+    return {
+        index
+        for indices in indices_by_submission.values()
+        if len(indices) > 1
+        for index in indices
+    }
 
 
 def _find_uti_counterparty_conflicts(

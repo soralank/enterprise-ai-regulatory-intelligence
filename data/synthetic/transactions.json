@@ -97,8 +97,8 @@
     {
       "uti": "TXN1007",
       "reporting_entity": "NORTHSTAR-02",
-      "counterparty_id": "CP-107",
-      "other_counterparty_id": "CP-207",
+      "counterparty_id": "CP-207",
+      "other_counterparty_id": "CP-107",
       "responsible_submitting_entity": "NORTHSTAR-OPS-02",
       "instrument_type": "SWAP",
       "asset_class": "IR",

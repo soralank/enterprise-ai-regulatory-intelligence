@@ -107,6 +107,22 @@ def test_batch_validation_allows_the_same_counterparty_pair_in_either_order():
     assert [result["status"] for result in response.json()] == ["VALID", "VALID"]
 
 
+def test_batch_validation_rejects_identical_submissions():
+    transaction = valid_transaction()
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": [transaction, transaction]},
+    )
+
+    assert response.status_code == 200
+    results = response.json()
+    assert [result["status"] for result in results] == ["INVALID", "INVALID"]
+    assert [
+        result["exceptions"][0]["code"] for result in results
+    ] == ["DUPLICATE_SUBMISSION", "DUPLICATE_SUBMISSION"]
+
+
 def test_batch_validation_rejects_reuse_with_exactly_one_counterparty_changed():
     first = valid_transaction()
     second = valid_transaction()

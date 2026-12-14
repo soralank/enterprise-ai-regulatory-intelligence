@@ -47,9 +47,10 @@ The system must accept synthetic transaction records through an API or sample fi
 ### FR-02: Deterministic Validation
 The system must execute predefined validation rules and
 identify failed records, including mandatory attributes,
-UTI format and counterparty-pair reuse, supported asset
-classes, counterparties, positive notional, currency and
-date consistency.
+identical duplicate submissions, UTI format and
+counterparty-pair reuse, supported asset classes,
+counterparties, positive notional, currency and date
+consistency.
 
 ### FR-02.a: UTI Generation
 The system must expose an API that generates 20-character
