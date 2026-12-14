@@ -26,6 +26,10 @@ Initial roles:
 - Record reviewer identity and decision.
 - Preserve the original recommendation.
 - Record changes and rejection reasons.
+- Require an authorised reviewer to approve the exact notification recipient, subject, and rendered body before delivery.
+- Invalidate approval whenever the recipient or message content changes; require approval of the new version.
+- Resolve recipients from configured client records and enforce a deployment-specific allowlist. Initial delivery is limited to a mock transport or a restricted sandbox provider.
+- Keep production email delivery to real clients disabled in the initial version.
 
 ## 4. Data Protection
 
@@ -45,4 +49,9 @@ Record:
 - Model and prompt version.
 - Recommendation.
 - Reviewer decision.
+- Notification draft version and the exact approved recipient, subject, and message body (or a tamper-evident snapshot and hash).
+- Notification approver identity, approval time, and any edits or rejection reason.
+- Initiating user identity, delivery service identity, delivery attempt timestamps, stable delivery key, provider message identifier when available, and final or unknown delivery status.
 - Workflow timestamps.
+
+Store the approved notification snapshot in the access-controlled audit store. Do not copy message content, recipient addresses, or secrets into general application logs. If a provider reports an ambiguous result, record it as unknown and reconcile it before retrying.

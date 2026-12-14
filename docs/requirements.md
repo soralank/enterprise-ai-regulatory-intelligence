@@ -6,17 +6,17 @@
 XYZ Exchange is a fictional financial organisation that
 processes structured regulatory-style transaction reports.
 
-Its reporting team receives reports containing transaction records, reporting attributes and supporting metadata from clients and clearing houses directly , they can submit a new trade or order , modify or correct it any time they want. lifecycle events are N/M/C/E/R/T - newt , modify , correction , errored , revive , terminate , once revived it can be modified again .
+Its operations team receives reports containing transaction records, reporting attributes, and supporting metadata directly from clients and clearing houses. Submitters can submit a new trade or order, then modify or correct it as permitted by the lifecycle. Lifecycle events are N (new), M (modify), C (correct), E (error), R (revive), and T (terminate). A revived record can be modified again.
 
 Some records contain validation failures, missing information, incomplete lifecycle,inconsistent values or unusual patterns.
 
-The purpose of this platform is to assist client or opretation teams in investigating these exceptions and recommending corrective actions.
+The purpose of this platform is to assist operations teams in investigating these exceptions and recommending corrective actions.
 
 This project uses entirely synthetic data and fictional business rules. It is an educational portfolio project, not a certified regulatory reporting solution.
 
 ## 2. Problem Statement
 
-Manual investigation of reporting exceptions can require an operator or client to:
+Manual investigation of reporting exceptions can require an operator to:
 
 - Identify the failed validation.
 - Understand the affected transaction.
@@ -35,8 +35,9 @@ The platform should reduce investigation effort while retaining human control ov
 4. Retrieve relevant documentation using RAG.
 5. Recommend corrective actions with supporting explanations.
 6. Require human approval before accepting a proposed resolution.
-7. Maintain an auditable record of all workflow decisions.
-8. Measure agent accuracy, reliability, latency and cost.
+7. Require human approval of a client notification after the resolution outcome and reviewer comments have been recorded.
+8. Maintain an auditable record of all workflow decisions.
+9. Measure agent accuracy, reliability, latency and cost.
 
 ## 4. Functional Requirements
 
@@ -59,8 +60,14 @@ The resolution component must recommend a corrective action and provide supporti
 ### FR-06: Human Approval
 A reviewer must be able to approve, reject or request changes to a proposed resolution.
 
+### FR-06.a: Client Notification Approval
+After a resolution outcome has been recorded, the system must prepare a client notification containing that outcome and the relevant reviewer comments. An authorised reviewer must be able to review, edit, approve, or reject the exact recipient, subject, and message body. Any edit after approval invalidates that approval and requires the updated notification to be approved again.
+
+### FR-06.b: Client Notification Delivery
+The system must send a client notification only after approval of its exact recipient and content. The initial implementation must use a mock mail transport or a sandbox transport restricted to configured allowlisted addresses; production delivery to real clients is out of scope. The notification must not claim remediation was completed unless that outcome has been recorded.
+
 ### FR-07: Auditability
-The system must record workflow state transitions, evidence references, recommendations and reviewer decisions.
+The system must record workflow state transitions, evidence references, recommendations and reviewer decisions. For client notifications, it must also record the approved recipient and message version, the approving and initiating user identities, delivery attempts, and the final or unknown delivery status.
 
 ### FR-08: Workflow Recovery
 The system must support resuming interrupted workflows
@@ -79,6 +86,7 @@ The system must support repeatable tests against a curated synthetic evaluation 
 - Structured and validated LLM outputs.
 - Bounded retries and execution timeouts.
 - Idempotent processing where applicable.
+- Notification delivery must be duplicate-resistant; ambiguous delivery outcomes must be reconciled before retrying.
 - Traceable workflow execution.
 - Configurable model selection.
 - Docker-based local deployment.
@@ -108,6 +116,7 @@ The initial version will not:
 - Submit reports to real regulators.
 - Connect to real financial institutions.
 - Automatically modify external transaction systems.
+- Send production email to real clients. Notification delivery is limited to a mock or restricted sandbox transport.
 - Make autonomous financial or compliance decisions.
 - Use confidential company data or proprietary source code.
 

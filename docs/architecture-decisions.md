@@ -66,3 +66,15 @@ and audit history. Add pgvector for evidence retrieval.
 
 Reason:
 A relational database provides consistency and queryability, while pgvector supports semantic retrieval.
+
+## ADR-007: Controlled Client Notification Delivery
+
+Status: Accepted
+
+Decision:
+Prepare client notifications in deterministic Python code from a recorded resolution outcome. Require an authorised reviewer to approve the exact recipient and rendered message before delivery. Bind approval to a version of the notification; edits require new approval. Use a mock transport or a sandbox provider restricted to configured allowlisted addresses in the initial implementation. Keep production delivery to real clients disabled.
+
+Use a stable delivery key and provider idempotency support where available. If delivery outcome is ambiguous, reconcile it before retrying rather than sending again blindly. Persist the approved notification snapshot or a tamper-evident equivalent and audit the approving user, initiating user, delivery service, and provider result.
+
+Reason:
+The platform uses synthetic data and must preserve human control over outbound communication. Explicit recipient and content approval, restricted delivery, and durable delivery state reduce accidental disclosure, unapproved changes, and duplicate notifications.
