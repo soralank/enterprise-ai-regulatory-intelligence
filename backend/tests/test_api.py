@@ -167,6 +167,27 @@ def test_asset_class_must_be_supported():
     assert response.json()["exceptions"][0]["code"] == "ASSET_CLASS_INVALID"
 
 
+def test_all_supported_asset_classes_are_valid():
+    transactions = []
+    for index, asset_class in enumerate(("CO", "FX", "IR"), start=1):
+        transaction = valid_transaction()
+        transaction["uti"] = f"TXN20{index:02}"
+        transaction["asset_class"] = asset_class
+        transactions.append(transaction)
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": transactions},
+    )
+
+    assert response.status_code == 200
+    assert [result["status"] for result in response.json()] == [
+        "VALID",
+        "VALID",
+        "VALID",
+    ]
+
+
 def test_uti_generation_is_alphanumeric_and_limited_to_five_per_hour():
     responses = [
         client.post("/api/v1/utis/generate")
