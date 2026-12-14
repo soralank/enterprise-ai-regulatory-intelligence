@@ -4,6 +4,10 @@ uvicorn[standard]
 pydantic
 pydantic-settings
 pycountry
+anthropic
+langgraph
+sqlalchemy
+psycopg[binary]
 python-dotenv
 pytest
 httpx

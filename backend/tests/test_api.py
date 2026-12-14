@@ -1,9 +1,26 @@
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from backend.app.main import app
+from backend.app.services.investigation_dependencies import (
+    get_investigation_repository,
+)
+from backend.app.services.investigation_repository import InvestigationRepository
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolate_investigation_repository(tmp_path):
+    repository = InvestigationRepository(
+        f"sqlite:///{tmp_path / 'investigations.sqlite3'}"
+    )
+    app.dependency_overrides[get_investigation_repository] = lambda: repository
+    yield repository
+    app.dependency_overrides.clear()
+    repository.close()
 
 
 def valid_transaction():
@@ -22,6 +39,11 @@ def valid_transaction():
         "direction": "BUY",
         "source_system": "TRADE-SYSTEM-A",
     }
+
+
+def query_rows(repository, statement):
+    with repository._engine.connect() as connection:
+        return connection.execute(text(statement)).mappings().all()
 
 
 def test_health_endpoint():
@@ -67,14 +89,159 @@ def test_negative_notional_returns_structured_validation_exception():
 
     assert response.status_code == 200
     assert response.json()["status"] == "INVALID"
-    assert response.json()["exceptions"] == [
-        {
-            "code": "NOTIONAL_NOT_POSITIVE",
-            "severity": "ERROR",
-            "field": "notional_amount",
-            "message": "Notional amount must be greater than zero.",
-        }
+    exception = response.json()["exceptions"][0]
+    assert exception["exception_id"]
+    assert exception["code"] == "NOTIONAL_NOT_POSITIVE"
+    assert exception["severity"] == "ERROR"
+    assert exception["field"] == "notional_amount"
+    assert exception["message"] == "Notional amount must be greater than zero."
+
+
+def test_validation_api_persists_exception_context(request: pytest.FixtureRequest):
+    repository = request.getfixturevalue("isolate_investigation_repository")
+    transaction = valid_transaction()
+    transaction["notional_amount"] = -10
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 200
+    exception_id = response.json()["exceptions"][0]["exception_id"]
+    stored = repository.get_exception(exception_id)
+    assert stored is not None
+    assert stored.exception.code == "NOTIONAL_NOT_POSITIVE"
+    assert stored.transaction.uti == transaction["uti"]
+
+
+def test_validation_persists_messages_errors_and_only_logs_valid_transactions(
+    request: pytest.FixtureRequest,
+):
+    repository = request.getfixturevalue("isolate_investigation_repository")
+    valid = valid_transaction()
+    invalid = valid_transaction()
+    invalid["uti"] = "TXN2002"
+    invalid["notional_amount"] = -10
+
+    valid_response = client.post(
+        "/api/v1/transactions/preview",
+        json=valid,
+    )
+    invalid_response = client.post(
+        "/api/v1/transactions/preview",
+        json=invalid,
+    )
+
+    assert valid_response.json()["status"] == "VALID"
+    assert invalid_response.json()["status"] == "INVALID"
+
+    messages = query_rows(
+        repository,
+        "SELECT id, uti, status FROM eairi_messages ORDER BY id",
+    )
+    assert [(row["uti"], row["status"]) for row in messages] == [
+        ("TXN2001", "VALID"),
+        ("TXN2002", "INVALID"),
     ]
+    assert all(row["id"] > 0 for row in messages)
+    errors = query_rows(
+        repository,
+        "SELECT message_id, error_code FROM eairi_message_errors",
+    )
+    assert len(errors) == 1
+    assert errors[0]["message_id"] == messages[1]["id"]
+    assert errors[0]["error_code"] == "NOTIONAL_NOT_POSITIVE"
+    assert query_rows(repository, "SELECT id FROM eairi_transaction_log") == [
+        {"id": messages[0]["id"]}
+    ]
+    assert query_rows(repository, "SELECT id FROM eairi_transaction_current") == [
+        {"id": messages[0]["id"]}
+    ]
+
+
+def test_transaction_log_keeps_history_by_uti_and_unordered_counterparty_pair(
+    request: pytest.FixtureRequest,
+):
+    repository = request.getfixturevalue("isolate_investigation_repository")
+    first = valid_transaction()
+    second = valid_transaction()
+    second["notional_amount"] = 2000
+    second["counterparty_id"], second["other_counterparty_id"] = (
+        second["other_counterparty_id"],
+        second["counterparty_id"],
+    )
+    separate_pair = valid_transaction()
+    separate_pair["counterparty_id"] = "CP-401"
+    separate_pair["other_counterparty_id"] = "CP-402"
+
+    for transaction in (first, second, separate_pair):
+        response = client.post(
+            "/api/v1/transactions/preview",
+            json=transaction,
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "VALID"
+
+    history = query_rows(
+        repository,
+        """
+        SELECT uti, counterparty_id, other_counterparty_id,
+               is_row_current, updated_ts
+        FROM eairi_transaction_log
+        ORDER BY id
+        """,
+    )
+    assert [row["is_row_current"] for row in history] == ["N", "Y", "Y"]
+    assert all(row["updated_ts"] for row in history)
+
+    current = query_rows(
+        repository,
+        """
+        SELECT uti, counterparty_id, other_counterparty_id, is_row_current
+        FROM eairi_transaction_current
+        """,
+    )
+    assert len(current) == 2
+    assert {row["is_row_current"] for row in current} == {"Y"}
+    assert {
+        frozenset((row["counterparty_id"], row["other_counterparty_id"]))
+        for row in current
+    } == {
+        frozenset(("CP-201", "CP-301")),
+        frozenset(("CP-401", "CP-402")),
+    }
+
+
+def test_schema_invalid_transaction_is_recorded_with_message_error(
+    request: pytest.FixtureRequest,
+):
+    repository = request.getfixturevalue("isolate_investigation_repository")
+    transaction = valid_transaction()
+    transaction.pop("uti")
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 422
+    messages = query_rows(
+        repository,
+        "SELECT id, status, raw_payload FROM eairi_messages",
+    )
+    assert len(messages) == 1
+    assert messages[0]["status"] == "INVALID"
+    assert '"notional_amount":1500000' in messages[0]["raw_payload"]
+    errors = query_rows(
+        repository,
+        "SELECT message_id, error_code, error_description FROM eairi_message_errors",
+    )
+    assert len(errors) == 1
+    assert errors[0]["message_id"] == messages[0]["id"]
+    assert errors[0]["error_code"] == "SCHEMA_MISSING"
+    assert "uti" in errors[0]["error_description"]
+    assert query_rows(repository, "SELECT id FROM eairi_transaction_log") == []
 
 
 def test_zero_notional_is_invalid():

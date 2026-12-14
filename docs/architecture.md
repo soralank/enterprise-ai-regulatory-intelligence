@@ -109,6 +109,18 @@ of LLM output.
 
 Technology: Claude API + LangGraph
 
+The initial implementation uses one investigation agent and a linear
+LangGraph: load the persisted validation exception, retrieve relevant sections
+from existing project Markdown, ask Claude for structured findings, validate
+the evidence references, then persist the result in PostgreSQL. It does not
+add synthetic or external reporting documents to the retrieval corpus.
+
+Claude responses are parsed against a strict Pydantic schema. Transient API
+failures, invalid output, and invalid evidence references receive at most
+three total analysis attempts with bounded backoff. Each persisted result
+records the prompt version. API credentials and model names are configured
+through environment settings.
+
 Responsibilities:
 
 - Interpret the validation failure.
@@ -177,6 +189,22 @@ Initial logical entities:
 - NotificationApproval
 - NotificationDelivery
 - AuditEvent
+
+The transaction validation API writes one row per transaction to
+`eairi_messages`, including business-valid and business-invalid submissions.
+Requests rejected by the transaction input schema are also retained with
+schema error details in `eairi_message_errors`. Business exceptions and their
+investigation identifiers share that error table. Investigation findings are
+stored as scalar columns in `eairi_investigations`; evidence, evidence
+references, recommended actions, and uncertainties are separate rows in
+`eairi_investigation_items`. Evidence items have nullable external storage
+provider and object-ID columns for a future Google Drive or S3 integration.
+
+Only business-valid messages are inserted into `eairi_transaction_log`.
+Database triggers retain prior valid versions with `is_row_current = 'N'` and
+mark the new version `Y`. A transaction version is identified by its UTI and
+unordered counterparty pair. The `eairi_transaction_current` view exposes only
+current valid rows.
 
 pgvector will support semantic retrieval of relevant
 synthetic documentation.

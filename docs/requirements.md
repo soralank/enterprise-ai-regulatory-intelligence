@@ -62,7 +62,10 @@ rate limiter is in-memory and process-local.
 The system must create a uniquely identifiable exception for each validation failure.
 
 ### FR-04: Investigation
-The investigation component must retrieve relevant evidence and explain the likely cause of an exception.
+The investigation component must retrieve the validated exception and relevant
+evidence from project documentation, ask Claude for a likely root cause, and
+return Pydantic-validated findings with evidence references. Persist the
+findings, evidence snapshot, and prompt version.
 
 ### FR-05: Resolution Recommendation
 The resolution component must recommend a corrective action and provide supporting reasoning.

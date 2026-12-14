@@ -1,5 +1,6 @@
 from enum import Enum
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -22,6 +23,7 @@ class ValidationCode(str, Enum):
 
 
 class ValidationException(BaseModel):
+    exception_id: str = Field(default_factory=lambda: str(uuid4()))
     code: ValidationCode
     severity: ValidationSeverity
     field: str
