@@ -1,0 +1,43 @@
+
+[
+  {
+    "id": "RAG-001",
+    "query": "Why might two counterparties report different UTIs?",
+    "expected_sections": [
+      "Identifier consistency",
+      "Reporting exceptions",
+      "Required data consistency"
+    ]
+  },
+  {
+    "id": "RAG-002",
+    "query": "What could cause a counterparty validation failure?",
+    "expected_sections": [
+      "Counterparty validation"
+    ]
+  },
+  {
+    "id": "RAG-003",
+    "query": "How should an exception be investigated?",
+    "expected_sections": [
+      "Exception investigation",
+      "Corrective action"
+    ]
+  },
+  {
+    "id": "RAG-004",
+    "query": "What data consistency checks should happen before regulatory submission?",
+    "expected_sections": [
+      "Required data consistency",
+      "Counterparty validation"
+    ]
+  },
+  {
+    "id": "RAG-005",
+    "query": "What corrective action should follow a reporting data quality issue?",
+    "expected_sections": [
+      "Corrective action",
+      "Exception investigation"
+    ]
+  }
+]

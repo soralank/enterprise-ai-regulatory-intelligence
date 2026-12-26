@@ -42,6 +42,8 @@ from backend.app.schemas.validation import (
 )
 
 _metadata = MetaData()
+# Public metadata reference for Alembic migrations.
+metadata = _metadata
 
 _MESSAGE_DATA_COLUMN_NAMES = (
     "raw_payload",

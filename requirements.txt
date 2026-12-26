@@ -11,3 +11,5 @@ psycopg[binary]
 python-dotenv
 pytest
 httpx
+alembic
+openai
