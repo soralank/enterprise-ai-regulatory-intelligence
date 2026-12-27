@@ -45,8 +45,8 @@ export function OverviewPage() {
             Your regulatory operations workspace is ready
           </h2>
           <p className="mt-3 text-sm leading-6 text-slate-600">
-            The navigation and page structure are in place. Live operational
-            data will appear after the frontend is connected to the backend.
+            The exception queue is connected to the backend. Overview metrics
+            and the remaining workspace areas will follow in later milestones.
           </p>
         </div>
         <div className="mt-8 grid gap-3 md:grid-cols-3">

@@ -110,10 +110,10 @@ export function AppShell() {
         <div className="border-t border-slate-200 p-4">
           <div className="rounded-lg bg-slate-50 p-3">
             <p className="text-xs font-medium text-slate-700">
-              Frontend foundation
+              Exception queue connected
             </p>
             <p className="mt-1 text-xs leading-5 text-slate-500">
-              Data connections will be enabled in a later milestone.
+              Other workspace areas remain in development.
             </p>
           </div>
         </div>

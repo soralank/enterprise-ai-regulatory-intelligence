@@ -28,7 +28,42 @@ function getErrorMessage(payload: unknown, fallback: string): string {
   }
 
   if (payload && typeof payload === 'object') {
-    for (const key of ['detail', 'message', 'error']) {
+    const detail = Reflect.get(payload, 'detail')
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail
+    }
+
+    if (Array.isArray(detail)) {
+      const validationMessages = detail.flatMap((item: unknown) => {
+        if (!item || typeof item !== 'object') {
+          return []
+        }
+
+        const message = Reflect.get(item, 'msg')
+        if (typeof message !== 'string' || !message.trim()) {
+          return []
+        }
+
+        const location = Reflect.get(item, 'loc')
+        const field = Array.isArray(location)
+          ? location
+              .filter(
+                (part): part is string | number =>
+                  typeof part === 'string' || typeof part === 'number',
+              )
+              .filter((part) => part !== 'query')
+              .join('.')
+          : ''
+
+        return [field ? `${field}: ${message}` : message]
+      })
+
+      if (validationMessages.length > 0) {
+        return validationMessages.join('; ')
+      }
+    }
+
+    for (const key of ['message', 'error']) {
       const value = Reflect.get(payload, key)
       if (typeof value === 'string' && value.trim()) {
         return value
