@@ -2,7 +2,8 @@
 
 The frontend is a React, TypeScript, and Vite application. The Exception
 Management page is connected to the existing FastAPI exception-list endpoint;
-Overview, Investigations, and Knowledge Base remain placeholders.
+Overview and Knowledge Base remain placeholders. Investigation details are
+retrieved by ID; there is no investigation-list endpoint.
 
 ## Run locally
 
@@ -25,6 +26,7 @@ do not put secrets in this file.
 ```bash
 npm run build
 npm run lint
+npm test
 ```
 
 ## Structure
@@ -37,6 +39,7 @@ src/
     ui/                shadcn/ui primitives
   features/
     exceptions/        Exception API types, request, and query hook
+    investigations/    Investigation API types, requests, and query hooks
   lib/                 Shared API client and utilities
   pages/               Route-level pages
   App.tsx              Router entry component

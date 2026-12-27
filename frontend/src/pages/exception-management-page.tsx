@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronLeft,
@@ -9,9 +9,11 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { PageHeader } from '@/components/page-header'
+import { useStartInvestigation } from '@/features/investigations/queries'
 import { ApiError } from '@/lib/api-client'
 import { useExceptionList } from '@/features/exceptions/queries'
 import type { ExceptionListQuery } from '@/features/exceptions/types'
+import { Link, useNavigate } from 'react-router-dom'
 
 type ExceptionFilters = Pick<
   ExceptionListQuery,
@@ -45,6 +47,27 @@ function getStatusLabel(status: string): string {
   return status
 }
 
+function getSubmissionErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return 'The investigation could not be submitted. Refresh the exception queue before trying again.'
+  }
+
+  if (error.status === 404) {
+    return 'This exception was not found. Refresh the queue to check its latest persisted status.'
+  }
+  if (error.status === 502) {
+    return `${error.message} The investigation was not completed; you can retry it manually.`
+  }
+  if (error.status === 503) {
+    return `${error.message} Check the investigation service configuration before retrying.`
+  }
+  if (error.status === null) {
+    return `${error.message} Refresh the queue before retrying because the request outcome could not be confirmed.`
+  }
+
+  return error.message
+}
+
 function FilterField({
   children,
   htmlFor,
@@ -71,9 +94,12 @@ const filterControlClass =
   'h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-300/60'
 
 export function ExceptionManagementPage() {
+  const navigate = useNavigate()
+  const submissionLock = useRef(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const [filters, setFilters] = useState<ExceptionFilters>({})
+  const investigationMutation = useStartInvestigation()
 
   const query = useExceptionList({
     page,
@@ -105,6 +131,34 @@ export function ExceptionManagementPage() {
     query.error instanceof ApiError
       ? query.error.message
       : 'The exception list could not be loaded. Please try again.'
+  const submissionError =
+    investigationMutation.isError
+      ? getSubmissionErrorMessage(investigationMutation.error)
+      : null
+  const canRetrySubmission =
+    investigationMutation.error instanceof ApiError &&
+    (investigationMutation.error.status === 502 ||
+      investigationMutation.error.status === 503)
+  const failedExceptionId = investigationMutation.variables
+
+  function startInvestigation(exceptionId: string) {
+    if (submissionLock.current || investigationMutation.isPending) {
+      return
+    }
+
+    submissionLock.current = true
+    investigationMutation.reset()
+    investigationMutation.mutate(exceptionId, {
+      onSuccess: (result) => {
+        navigate(
+          `/investigations/${encodeURIComponent(result.investigation_id)}`,
+        )
+      },
+      onSettled: () => {
+        submissionLock.current = false
+      },
+    })
+  }
 
   return (
     <>
@@ -233,6 +287,48 @@ export function ExceptionManagementPage() {
         </section>
       ) : (
         <>
+          {submissionError && (
+            <section
+              aria-live="polite"
+              className="mb-5 flex flex-wrap items-start justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-4"
+              role="alert"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <AlertCircle
+                  aria-hidden="true"
+                  className="mt-0.5 shrink-0 text-red-700"
+                  size={18}
+                />
+                <div>
+                  <h2 className="text-sm font-semibold text-red-900">
+                    Investigation request failed
+                  </h2>
+                  <p className="mt-1 break-words text-sm leading-6 text-red-800">
+                    {submissionError}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-7 sm:pl-0">
+                <Button
+                  onClick={() => void query.refetch()}
+                  size="sm"
+                  variant="outline"
+                >
+                  Refresh exception queue
+                </Button>
+                {canRetrySubmission && failedExceptionId && (
+                  <Button
+                    disabled={investigationMutation.isPending}
+                    onClick={() => startInvestigation(failedExceptionId)}
+                    size="sm"
+                  >
+                    Retry investigation
+                  </Button>
+                )}
+              </div>
+            </section>
+          )}
+
           {query.isError && (
             <div
               aria-live="polite"
@@ -280,7 +376,7 @@ export function ExceptionManagementPage() {
 
             {items.length > 0 ? (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1120px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[1260px] border-collapse text-left text-sm">
                   <caption className="sr-only">
                     Persisted reporting exceptions, newest first
                   </caption>
@@ -309,6 +405,9 @@ export function ExceptionManagementPage() {
                       </th>
                       <th className="px-4 py-3" scope="col">
                         Investigation ID
+                      </th>
+                      <th className="px-4 py-3" scope="col">
+                        Action
                       </th>
                     </tr>
                   </thead>
@@ -384,6 +483,41 @@ export function ExceptionManagementPage() {
                         <td className="max-w-40 break-all px-4 py-4 font-mono text-xs text-slate-600">
                           {item.investigation_id ?? (
                             <span className="font-sans text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-4">
+                          {item.investigation_id ? (
+                            <Button asChild size="sm" variant="outline">
+                              <Link
+                                to={`/investigations/${encodeURIComponent(item.investigation_id)}`}
+                              >
+                                View investigation
+                              </Link>
+                            </Button>
+                          ) : (
+                            <Button
+                              disabled={
+                                investigationMutation.isPending ||
+                                item.exception_id === null
+                              }
+                              onClick={() => {
+                                if (item.exception_id) {
+                                  startInvestigation(item.exception_id)
+                                }
+                              }}
+                              size="sm"
+                              title={
+                                item.exception_id === null
+                                  ? 'An exception ID is required to start an investigation.'
+                                  : undefined
+                              }
+                            >
+                              {investigationMutation.isPending &&
+                              investigationMutation.variables ===
+                                item.exception_id
+                                ? 'Investigating…'
+                                : 'Investigate'}
+                            </Button>
                           )}
                         </td>
                       </tr>

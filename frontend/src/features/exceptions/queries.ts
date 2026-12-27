@@ -2,10 +2,11 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { getExceptionList } from './api'
 import type { ExceptionListQuery } from './types'
 
+export const exceptionListQueryKey = ['exceptions', 'list'] as const
+
 const exceptionListKey = (query: ExceptionListQuery) =>
   [
-    'exceptions',
-    'list',
+    ...exceptionListQueryKey,
     {
       page: query.page ?? 1,
       page_size: query.page_size ?? 50,
