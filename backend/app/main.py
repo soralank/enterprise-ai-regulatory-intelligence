@@ -4,13 +4,16 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.api.routes import router
 from backend.app.core.config import settings
+from backend.app.services.dashboard_dependencies import (
+    close_dashboard_dependencies,
+)
 from backend.app.services.investigation_dependencies import (
     close_investigation_dependencies,
     get_investigation_repository,
@@ -29,6 +32,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     yield
+    close_dashboard_dependencies()
     close_knowledge_dependencies()
     close_investigation_dependencies()
 

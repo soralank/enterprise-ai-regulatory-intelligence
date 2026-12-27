@@ -59,6 +59,14 @@ Responsibilities:
 - Prepare client notification drafts and accept notification approval decisions.
 - Expose audit information.
 
+The read-only `GET /api/v1/dashboard/summary` endpoint aggregates
+submissions, persisted exceptions, and persisted investigations over an
+optional timezone-aware `[from, to)` UTC period (default: the 30 days ending
+at `generated_at`, maximum 366 days). Its daily series include zero-count UTC
+dates. Current transaction counts come from `eairi_transaction_current`, while
+Knowledge Base document and chunk counts are current snapshots independent of
+the reporting period.
+
 The API layer is responsible for authentication and
 authorisation before allowing protected operations.
 

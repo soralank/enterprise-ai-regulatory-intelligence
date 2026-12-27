@@ -1,7 +1,9 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import AwareDatetime
 
 from backend.agents.investigation_agent import InvestigationAgent
+from backend.app.schemas.dashboard import DashboardSummaryResponse
 from backend.app.schemas.exceptions import ExceptionListResponse
 from backend.app.schemas.investigation import InvestigationResult
 from backend.app.schemas.knowledge import (
@@ -19,13 +21,20 @@ from backend.app.schemas.validation import (
     TransactionValidationResponse,
     UTIGenerationResponse,
 )
+from backend.app.services.dashboard_dependencies import (
+    get_dashboard_service,
+)
+from backend.app.services.dashboard_service import (
+    DashboardDateRangeError,
+    DashboardService,
+)
+from backend.app.services.exception_list_service import ExceptionListService
 from backend.app.services.investigation_dependencies import (
     get_exception_list_service,
     get_investigation_agent,
     get_investigation_repository,
     get_transaction_validation_service,
 )
-from backend.app.services.exception_list_service import ExceptionListService
 from backend.app.services.investigation_repository import InvestigationRepository
 from backend.app.services.knowledge_base_service import KnowledgeBaseService
 from backend.app.services.knowledge_dependencies import (
@@ -49,6 +58,31 @@ from backend.workflows.investigation_graph import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Transactions"])
+
+
+@router.get(
+    "/dashboard/summary",
+    response_model=DashboardSummaryResponse,
+    summary="Get operations dashboard summary",
+    tags=["Dashboard"],
+)
+def get_dashboard_summary(
+    from_: AwareDatetime | None = Query(default=None, alias="from"),
+    to: AwareDatetime | None = Query(default=None),
+    recent_limit: int = Query(default=10, ge=1, le=50),
+    dashboard_service: DashboardService = Depends(get_dashboard_service),
+) -> DashboardSummaryResponse:
+    try:
+        return dashboard_service.get_summary(
+            start_at=from_,
+            end_at=to,
+            recent_limit=recent_limit,
+        )
+    except DashboardDateRangeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
 
 
 @router.get(
