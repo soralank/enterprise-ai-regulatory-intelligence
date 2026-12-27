@@ -12,12 +12,18 @@ from backend.app.schemas.investigation import (
     InvestigationResult,
     ValidatedExceptionRecord,
 )
-from backend.app.services.investigation_repository import InvestigationRepository
+from backend.app.services.investigation_repository import (
+    InvestigationJobRecord,
+    InvestigationRepository,
+)
+from backend.app.services.investigation_retry_policy import (
+    MAX_TOTAL_PROVIDER_CALLS,
+)
 from backend.app.services.llm_provider import LLMProvider, LLMTransientError
 from backend.tools.evidence_retrieval import EvidenceRetriever
 
 INVESTIGATION_PROMPT_VERSION = "investigation-v1"
-MAX_ANALYSIS_ATTEMPTS = 3
+MAX_ANALYSIS_ATTEMPTS = MAX_TOTAL_PROVIDER_CALLS
 BASE_RETRY_DELAY_SECONDS = 0.25
 
 SYSTEM_PROMPT = """You are one investigation agent for a fictional, synthetic
@@ -33,6 +39,7 @@ provided Pydantic schema. Cite evidence using only supplied evidence_id values.
 class InvestigationState(TypedDict):
     exception_id: str
     investigation_id: str
+    job: InvestigationJobRecord | None
     exception_record: ValidatedExceptionRecord | None
     evidence: list[EvidenceDocument] | None
     findings: InvestigationFindings | None
@@ -88,6 +95,17 @@ def build_investigation_graph(
         for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1):
             user_prompt = _build_user_prompt(record, evidence, feedback)
             try:
+                job = state["job"]
+                if job is not None:
+                    if job.lease_owner is None:
+                        raise RuntimeError(
+                            "A job investigation requires an active lease owner."
+                        )
+                    repository.reserve_investigation_provider_call(
+                        job.job_id,
+                        job.lease_owner,
+                        job.fencing_token,
+                    )
                 response = llm_provider.generate(SYSTEM_PROMPT, user_prompt)
                 findings = InvestigationFindings.model_validate_json(response)
                 _validate_evidence_references(findings, evidence)
@@ -150,7 +168,20 @@ def build_investigation_graph(
             evidence=evidence,
             created_at=datetime.now(timezone.utc),
         )
-        repository.save_investigation(result)
+        job = state["job"]
+        if job is None:
+            repository.save_investigation(result)
+        else:
+            if job.lease_owner is None:
+                raise RuntimeError(
+                    "A job investigation requires an active lease owner."
+                )
+            repository.complete_investigation_job(
+                job.job_id,
+                job.lease_owner,
+                job.fencing_token,
+                result,
+            )
         return {"result": result}
 
     graph = StateGraph(InvestigationState)

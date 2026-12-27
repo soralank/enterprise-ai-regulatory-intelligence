@@ -1,21 +1,28 @@
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Column,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
     String,
     Table,
     Text,
+    UniqueConstraint,
     case,
     create_engine,
     func,
@@ -25,7 +32,9 @@ from sqlalchemy import (
     text,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.engine import Connection, Engine, make_url
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.models import SchemaInvalidMessage
 from backend.app.schemas.investigation import (
@@ -41,6 +50,9 @@ from backend.app.schemas.validation import (
     ValidationCode,
     ValidationException,
     ValidationSeverity,
+)
+from backend.app.services.investigation_retry_policy import (
+    MAX_TOTAL_PROVIDER_CALLS,
 )
 
 _metadata = MetaData()
@@ -155,6 +167,228 @@ _investigations = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
+_ACTIVE_JOB_STATUS_PREDICATE = text(
+    "status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')"
+)
+
+_investigation_jobs = Table(
+    "eairi_investigation_jobs",
+    _metadata,
+    Column("job_id", String(36), primary_key=True),
+    Column(
+        "message_error_id",
+        Integer,
+        ForeignKey(
+            "eairi_message_errors.id",
+            name="fk_eairi_inv_job_message_error",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    ),
+    Column("status", String(16), nullable=False, server_default=text("'QUEUED'")),
+    Column("request_fingerprint", String(64), nullable=False),
+    Column("prompt_version", String(100), nullable=False),
+    Column("attempt_count", Integer, nullable=False, server_default=text("0")),
+    Column("max_attempts", Integer, nullable=False),
+    Column(
+        "provider_calls_used",
+        Integer,
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column(
+        "max_provider_calls",
+        Integer,
+        nullable=False,
+        server_default=text(str(MAX_TOTAL_PROVIDER_CALLS)),
+    ),
+    Column(
+        "available_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    ),
+    Column("lease_owner", String(128)),
+    Column("lease_expires_at", DateTime(timezone=True)),
+    Column("heartbeat_at", DateTime(timezone=True)),
+    Column("fencing_token", BigInteger, nullable=False, server_default=text("0")),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column(
+        "result_investigation_id",
+        String(36),
+        ForeignKey(
+            "eairi_investigations.investigation_id",
+            name="fk_eairi_inv_job_result",
+            ondelete="RESTRICT",
+        ),
+    ),
+    Column("last_error_code", String(100)),
+    Column("last_error_message", Text),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    ),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    ),
+    CheckConstraint(
+        "status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'COMPLETED', 'FAILED')",
+        name="ck_eairi_inv_job_status",
+    ),
+    CheckConstraint(
+        "attempt_count >= 0 AND max_attempts > 0 "
+        "AND attempt_count <= max_attempts",
+        name="ck_eairi_inv_job_attempts",
+    ),
+    CheckConstraint(
+        "provider_calls_used >= 0 AND max_provider_calls > 0 "
+        "AND provider_calls_used <= max_provider_calls",
+        name="ck_eairi_inv_job_provider_calls",
+    ),
+    CheckConstraint(
+        f"max_provider_calls = {MAX_TOTAL_PROVIDER_CALLS}",
+        name="ck_eairi_inv_job_total_provider_call_budget",
+    ),
+    CheckConstraint(
+        "fencing_token >= 0",
+        name="ck_eairi_inv_job_fencing_token",
+    ),
+    CheckConstraint(
+        "length(request_fingerprint) = 64",
+        name="ck_eairi_inv_job_fingerprint_length",
+    ),
+    CheckConstraint(
+        """
+        (
+            status = 'QUEUED'
+            AND attempt_count = 0
+            AND provider_calls_used = 0
+            AND lease_owner IS NULL
+            AND lease_expires_at IS NULL
+            AND heartbeat_at IS NULL
+            AND finished_at IS NULL
+            AND result_investigation_id IS NULL
+        )
+        OR
+        (
+            status = 'RETRY_WAIT'
+            AND attempt_count > 0
+            AND attempt_count < max_attempts
+            AND provider_calls_used < max_provider_calls
+            AND lease_owner IS NULL
+            AND lease_expires_at IS NULL
+            AND heartbeat_at IS NULL
+            AND finished_at IS NULL
+            AND result_investigation_id IS NULL
+            AND last_error_code IS NOT NULL
+        )
+        OR
+        (
+            status = 'RUNNING'
+            AND attempt_count > 0
+            AND lease_owner IS NOT NULL
+            AND lease_expires_at IS NOT NULL
+            AND heartbeat_at IS NOT NULL
+            AND finished_at IS NULL
+            AND result_investigation_id IS NULL
+        )
+        OR
+        (
+            status = 'COMPLETED'
+            AND lease_owner IS NULL
+            AND lease_expires_at IS NULL
+            AND heartbeat_at IS NULL
+            AND finished_at IS NOT NULL
+            AND result_investigation_id IS NOT NULL
+        )
+        OR
+        (
+            status = 'FAILED'
+            AND lease_owner IS NULL
+            AND lease_expires_at IS NULL
+            AND heartbeat_at IS NULL
+            AND finished_at IS NOT NULL
+            AND result_investigation_id IS NULL
+            AND last_error_code IS NOT NULL
+        )
+        """,
+        name="ck_eairi_inv_job_state_shape",
+    ),
+    UniqueConstraint(
+        "result_investigation_id",
+        name="uq_eairi_inv_job_result",
+    ),
+)
+
+Index(
+    "uq_eairi_inv_job_one_active_per_error",
+    _investigation_jobs.c.message_error_id,
+    unique=True,
+    postgresql_where=_ACTIVE_JOB_STATUS_PREDICATE,
+)
+Index(
+    "ix_eairi_inv_job_claimable",
+    _investigation_jobs.c.available_at,
+    _investigation_jobs.c.created_at,
+    _investigation_jobs.c.job_id,
+    postgresql_where=text("status IN ('QUEUED', 'RETRY_WAIT')"),
+)
+Index(
+    "ix_eairi_inv_job_expired_lease",
+    _investigation_jobs.c.lease_expires_at,
+    postgresql_where=text("status = 'RUNNING'"),
+)
+Index(
+    "ix_eairi_inv_job_error_history",
+    _investigation_jobs.c.message_error_id,
+    _investigation_jobs.c.created_at,
+    _investigation_jobs.c.job_id,
+)
+
+_investigation_job_idempotency_keys = Table(
+    "eairi_investigation_job_idempotency_keys",
+    _metadata,
+    Column("idempotency_scope", String(128), nullable=False),
+    Column("idempotency_key", String(255), nullable=False),
+    Column("request_fingerprint", String(64), nullable=False),
+    Column(
+        "job_id",
+        String(36),
+        ForeignKey("eairi_investigation_jobs.job_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    ),
+    CheckConstraint(
+        "length(request_fingerprint) = 64",
+        name="ck_eairi_inv_job_key_fingerprint_length",
+    ),
+    CheckConstraint(
+        "idempotency_scope = 'GLOBAL'",
+        name="ck_eairi_inv_job_idempotency_scope",
+    ),
+    PrimaryKeyConstraint(
+        "idempotency_scope",
+        "idempotency_key",
+        name="pk_eairi_inv_job_idempotency",
+    ),
+)
+
+Index(
+    "ix_eairi_inv_job_idempotency_job",
+    _investigation_job_idempotency_keys.c.job_id,
+)
+
 _investigation_items = Table(
     "eairi_investigation_items",
     _metadata,
@@ -197,6 +431,55 @@ _LEGACY_TABLES = (
     "validated_exceptions",
     "investigations",
 )
+
+GLOBAL_IDEMPOTENCY_SCOPE = "GLOBAL"
+
+
+@dataclass(frozen=True)
+class InvestigationJobRecord:
+    job_id: str
+    message_error_id: int
+    status: str
+    request_fingerprint: str
+    prompt_version: str
+    attempt_count: int
+    max_attempts: int
+    provider_calls_used: int
+    max_provider_calls: int
+    available_at: datetime
+    lease_owner: str | None
+    lease_expires_at: datetime | None
+    heartbeat_at: datetime | None
+    fencing_token: int
+    started_at: datetime | None
+    finished_at: datetime | None
+    result_investigation_id: str | None
+    last_error_code: str | None
+    last_error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class InvestigationJobSubmission:
+    job: InvestigationJobRecord
+    reused: bool
+
+
+class IdempotencyKeyReuseError(ValueError):
+    pass
+
+
+class InvestigationJobRequestConflictError(ValueError):
+    pass
+
+
+class InvestigationJobLeaseLost(RuntimeError):
+    pass
+
+
+class InvestigationProviderCallBudgetExhausted(RuntimeError):
+    pass
 
 
 class InvestigationRepository:
@@ -523,6 +806,635 @@ class InvestigationRepository:
                 )
             _insert_investigation_result(connection, result, message_error_id)
 
+    @staticmethod
+    def fingerprint_investigation_job_request(
+        message_error_id: int,
+        request_options: Mapping[str, Any] | None = None,
+    ) -> str:
+        if message_error_id < 1:
+            raise ValueError("message_error_id must be greater than zero.")
+        fingerprint_payload = {
+            "operation": "investigation-jobs-v1",
+            "message_error_id": message_error_id,
+            "options": dict(request_options or {}),
+        }
+        canonical_payload = json.dumps(
+            fingerprint_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+
+    def submit_investigation_job(
+        self,
+        message_error_id: int,
+        idempotency_key: str,
+        prompt_version: str,
+        max_attempts: int,
+        request_options: Mapping[str, Any] | None = None,
+    ) -> InvestigationJobSubmission:
+        self._require_postgresql("Investigation job submission")
+        if not idempotency_key or len(idempotency_key) > 255:
+            raise ValueError("idempotency_key must contain 1 to 255 characters.")
+        if not prompt_version or len(prompt_version) > 100:
+            raise ValueError("prompt_version must contain 1 to 100 characters.")
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be positive.")
+
+        request_fingerprint = self.fingerprint_investigation_job_request(
+            message_error_id,
+            request_options,
+        )
+        try:
+            with self._engine.begin() as connection:
+                exception_row = connection.execute(
+                    select(_message_errors.c.id)
+                    .where(_message_errors.c.id == message_error_id)
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if exception_row is None:
+                    raise LookupError(
+                        f"Unknown message_error_id: {message_error_id}"
+                    )
+
+                key_row = self._get_idempotency_mapping(
+                    connection,
+                    GLOBAL_IDEMPOTENCY_SCOPE,
+                    idempotency_key,
+                )
+                if key_row is not None:
+                    if key_row["request_fingerprint"] != request_fingerprint:
+                        raise IdempotencyKeyReuseError(
+                            "Idempotency key was already used for a different "
+                            "request."
+                        )
+                    job_row = self._get_job_row(connection, key_row["job_id"])
+                    if job_row is None:
+                        raise RuntimeError(
+                            "Idempotency mapping references a missing job."
+                        )
+                    return InvestigationJobSubmission(
+                        job=_investigation_job_from_row(job_row),
+                        reused=True,
+                    )
+
+                active_row = self._get_active_job_row(
+                    connection,
+                    message_error_id,
+                )
+                if active_row is not None:
+                    if active_row["request_fingerprint"] != request_fingerprint:
+                        raise InvestigationJobRequestConflictError(
+                            "An active job exists for a different request."
+                        )
+                    self._insert_idempotency_mapping(
+                        connection,
+                        idempotency_key,
+                        request_fingerprint,
+                        active_row["job_id"],
+                    )
+                    return InvestigationJobSubmission(
+                        job=_investigation_job_from_row(active_row),
+                        reused=True,
+                    )
+
+                candidate_job_id = str(uuid4())
+                inserted_job_id = connection.execute(
+                    postgresql_insert(_investigation_jobs)
+                    .values(
+                        job_id=candidate_job_id,
+                        message_error_id=message_error_id,
+                        status="QUEUED",
+                        request_fingerprint=request_fingerprint,
+                        prompt_version=prompt_version,
+                        attempt_count=0,
+                        max_attempts=max_attempts,
+                        provider_calls_used=0,
+                        max_provider_calls=MAX_TOTAL_PROVIDER_CALLS,
+                        available_at=func.clock_timestamp(),
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=[_investigation_jobs.c.message_error_id],
+                        index_where=_ACTIVE_JOB_STATUS_PREDICATE,
+                    )
+                    .returning(_investigation_jobs.c.job_id)
+                ).scalar_one_or_none()
+
+                if inserted_job_id is None:
+                    active_row = self._get_active_job_row(
+                        connection,
+                        message_error_id,
+                    )
+                    if active_row is None:
+                        raise RuntimeError(
+                            "An active-job conflict occurred without a winning row."
+                        )
+                    if active_row["request_fingerprint"] != request_fingerprint:
+                        raise InvestigationJobRequestConflictError(
+                            "An active job exists for a different request."
+                        )
+                    winning_job_id = active_row["job_id"]
+                else:
+                    winning_job_id = inserted_job_id
+
+                self._insert_idempotency_mapping(
+                    connection,
+                    idempotency_key,
+                    request_fingerprint,
+                    winning_job_id,
+                )
+                winning_row = self._get_job_row(connection, winning_job_id)
+                if winning_row is None:
+                    raise RuntimeError("The submitted job could not be reloaded.")
+                return InvestigationJobSubmission(
+                    job=_investigation_job_from_row(winning_row),
+                    reused=inserted_job_id is None,
+                )
+        except IntegrityError:
+            # A key may race with a request for a different exception row. The
+            # uniqueness constraint selects one transaction; the loser rereads it.
+            with self._engine.connect() as connection:
+                key_row = self._get_idempotency_mapping(
+                    connection,
+                    GLOBAL_IDEMPOTENCY_SCOPE,
+                    idempotency_key,
+                )
+                if key_row is None:
+                    raise
+                if key_row["request_fingerprint"] != request_fingerprint:
+                    raise IdempotencyKeyReuseError(
+                        "Idempotency key was already used for a different request."
+                    )
+                job_row = self._get_job_row(connection, key_row["job_id"])
+                if job_row is None:
+                    raise RuntimeError(
+                        "Idempotency mapping references a missing job."
+                    )
+                return InvestigationJobSubmission(
+                    job=_investigation_job_from_row(job_row),
+                    reused=True,
+                )
+
+    def get_investigation_job(
+        self,
+        job_id: str,
+    ) -> InvestigationJobRecord | None:
+        with self._engine.connect() as connection:
+            row = self._get_job_row(connection, job_id)
+        return _investigation_job_from_row(row) if row is not None else None
+
+    def claim_investigation_jobs(
+        self,
+        worker_id: str,
+        batch_size: int,
+        lease_seconds: int,
+    ) -> list[InvestigationJobRecord]:
+        self._require_postgresql("Investigation job claiming")
+        if not worker_id or len(worker_id) > 128:
+            raise ValueError("worker_id must contain 1 to 128 characters.")
+        if batch_size < 1 or lease_seconds < 1:
+            raise ValueError("batch_size and lease_seconds must be positive.")
+
+        claim_statement = text(
+            """
+            WITH picked AS (
+                SELECT job_id
+                FROM eairi_investigation_jobs
+                WHERE status IN ('QUEUED', 'RETRY_WAIT')
+                  AND available_at <= clock_timestamp()
+                  AND attempt_count < max_attempts
+                  AND provider_calls_used < max_provider_calls
+                ORDER BY available_at, created_at, job_id
+                FOR UPDATE SKIP LOCKED
+                LIMIT :batch_size
+            )
+            UPDATE eairi_investigation_jobs AS job
+            SET status = 'RUNNING',
+                attempt_count = job.attempt_count + 1,
+                lease_owner = :worker_id,
+                lease_expires_at =
+                    clock_timestamp() + (:lease_seconds * INTERVAL '1 second'),
+                heartbeat_at = clock_timestamp(),
+                fencing_token = job.fencing_token + 1,
+                started_at = COALESCE(job.started_at, clock_timestamp()),
+                updated_at = clock_timestamp()
+            FROM picked
+            WHERE job.job_id = picked.job_id
+            RETURNING job.*
+            """
+        )
+        with self._engine.begin() as connection:
+            rows = connection.execute(
+                claim_statement,
+                {
+                    "batch_size": batch_size,
+                    "worker_id": worker_id,
+                    "lease_seconds": lease_seconds,
+                },
+            ).mappings().all()
+        return [_investigation_job_from_row(row) for row in rows]
+
+    def heartbeat_investigation_job(
+        self,
+        job_id: str,
+        worker_id: str,
+        fencing_token: int,
+        lease_seconds: int,
+    ) -> bool:
+        self._require_postgresql("Investigation job heartbeats")
+        if lease_seconds < 1:
+            raise ValueError("lease_seconds must be positive.")
+        heartbeat_statement = text(
+            """
+            UPDATE eairi_investigation_jobs
+            SET lease_expires_at =
+                    clock_timestamp() + (:lease_seconds * INTERVAL '1 second'),
+                heartbeat_at = clock_timestamp(),
+                updated_at = clock_timestamp()
+            WHERE job_id = :job_id
+              AND status = 'RUNNING'
+              AND lease_owner = :worker_id
+              AND fencing_token = :fencing_token
+              AND lease_expires_at > clock_timestamp()
+            """
+        )
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                heartbeat_statement,
+                {
+                    "job_id": job_id,
+                    "worker_id": worker_id,
+                    "fencing_token": fencing_token,
+                    "lease_seconds": lease_seconds,
+                },
+            )
+        return result.rowcount == 1
+
+    def reserve_investigation_provider_call(
+        self,
+        job_id: str,
+        worker_id: str,
+        fencing_token: int,
+    ) -> int:
+        self._require_postgresql("Investigation provider-call reservation")
+        with self._engine.begin() as connection:
+            row = connection.execute(
+                select(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.job_id == job_id,
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_owner == worker_id,
+                    _investigation_jobs.c.fencing_token == fencing_token,
+                    _investigation_jobs.c.lease_expires_at
+                    > func.clock_timestamp(),
+                )
+                .with_for_update()
+            ).mappings().one_or_none()
+            if row is None:
+                raise InvestigationJobLeaseLost(
+                    "The worker no longer owns a valid investigation job lease."
+                )
+            if row["provider_calls_used"] >= row["max_provider_calls"]:
+                raise InvestigationProviderCallBudgetExhausted(
+                    "The investigation job exhausted its provider-call budget."
+                )
+            updated_count = connection.execute(
+                update(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.job_id == job_id,
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_owner == worker_id,
+                    _investigation_jobs.c.fencing_token == fencing_token,
+                    _investigation_jobs.c.lease_expires_at
+                    > func.clock_timestamp(),
+                    _investigation_jobs.c.provider_calls_used
+                    < _investigation_jobs.c.max_provider_calls,
+                )
+                .values(
+                    provider_calls_used=(
+                        _investigation_jobs.c.provider_calls_used + 1
+                    ),
+                    updated_at=func.clock_timestamp(),
+                )
+            ).rowcount
+            if updated_count != 1:
+                raise InvestigationJobLeaseLost(
+                    "The worker lost its lease before reserving a provider call."
+                )
+            return row["provider_calls_used"] + 1
+
+    def retry_or_fail_investigation_job(
+        self,
+        job_id: str,
+        worker_id: str,
+        fencing_token: int,
+        error_code: str,
+        error_message: str,
+        retryable: bool,
+        retry_delay_seconds: int,
+    ) -> InvestigationJobRecord:
+        self._require_postgresql("Investigation job failure handling")
+        if not error_code or len(error_code) > 100:
+            raise ValueError("error_code must contain 1 to 100 characters.")
+        if retry_delay_seconds < 0:
+            raise ValueError("retry_delay_seconds cannot be negative.")
+        with self._engine.begin() as connection:
+            row = self._get_leased_job_row(
+                connection,
+                job_id,
+                worker_id,
+                fencing_token,
+            )
+            if row is None:
+                raise InvestigationJobLeaseLost(
+                    "The worker no longer owns a valid investigation job lease."
+                )
+            should_retry = (
+                retryable
+                and row["attempt_count"] < row["max_attempts"]
+                and row["provider_calls_used"] < row["max_provider_calls"]
+            )
+            target_status = "RETRY_WAIT" if should_retry else "FAILED"
+            updated_values: dict[str, Any] = {
+                "status": target_status,
+                "finished_at": None if should_retry else func.clock_timestamp(),
+                "lease_owner": None,
+                "lease_expires_at": None,
+                "heartbeat_at": None,
+                "last_error_code": error_code,
+                "last_error_message": error_message[:2048],
+                "updated_at": func.clock_timestamp(),
+            }
+            update_parameters: dict[str, Any] = {}
+            if should_retry:
+                updated_values["available_at"] = text(
+                    "clock_timestamp() + "
+                    "(:retry_delay_seconds * INTERVAL '1 second')"
+                )
+                update_parameters["retry_delay_seconds"] = retry_delay_seconds
+            updated = connection.execute(
+                update(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.job_id == job_id,
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_owner == worker_id,
+                    _investigation_jobs.c.fencing_token == fencing_token,
+                    _investigation_jobs.c.lease_expires_at
+                    > func.clock_timestamp(),
+                )
+                .values(**updated_values),
+                update_parameters,
+            )
+            if updated.rowcount != 1:
+                raise InvestigationJobLeaseLost(
+                    "The worker lost its lease before recording the failure."
+                )
+            updated_row = self._get_job_row(connection, job_id)
+            if updated_row is None:
+                raise RuntimeError("The updated investigation job disappeared.")
+            return _investigation_job_from_row(updated_row)
+
+    def recover_expired_investigation_jobs(
+        self,
+        retry_delay_seconds: int,
+        batch_size: int = 100,
+    ) -> list[InvestigationJobRecord]:
+        self._require_postgresql("Investigation job lease recovery")
+        if retry_delay_seconds < 0 or batch_size < 1:
+            raise ValueError("Retry delay must be non-negative and batch size positive.")
+        with self._engine.begin() as connection:
+            expired_rows = connection.execute(
+                select(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_expires_at
+                    <= func.clock_timestamp(),
+                )
+                .order_by(_investigation_jobs.c.lease_expires_at)
+                .limit(batch_size)
+                .with_for_update(skip_locked=True)
+            ).mappings().all()
+            recovered_rows: list[InvestigationJobRecord] = []
+            for row in expired_rows:
+                should_retry = (
+                    row["attempt_count"] < row["max_attempts"]
+                    and row["provider_calls_used"] < row["max_provider_calls"]
+                )
+                target_status = "RETRY_WAIT" if should_retry else "FAILED"
+                recovered_values: dict[str, Any] = {
+                    "status": target_status,
+                    "finished_at": (
+                        None if should_retry else func.clock_timestamp()
+                    ),
+                    "lease_owner": None,
+                    "lease_expires_at": None,
+                    "heartbeat_at": None,
+                    "last_error_code": "WORKER_LEASE_EXPIRED",
+                    "last_error_message": (
+                        "Worker lease expired before job completion."
+                    ),
+                    "updated_at": func.clock_timestamp(),
+                }
+                recovery_parameters: dict[str, Any] = {}
+                if should_retry:
+                    recovered_values["available_at"] = text(
+                        "clock_timestamp() + "
+                        "(:retry_delay_seconds * INTERVAL '1 second')"
+                    )
+                    recovery_parameters["retry_delay_seconds"] = (
+                        retry_delay_seconds
+                    )
+                connection.execute(
+                    update(_investigation_jobs)
+                    .where(
+                        _investigation_jobs.c.job_id == row["job_id"],
+                        _investigation_jobs.c.status == "RUNNING",
+                        _investigation_jobs.c.fencing_token
+                        == row["fencing_token"],
+                        _investigation_jobs.c.lease_expires_at
+                        <= func.clock_timestamp(),
+                    )
+                    .values(**recovered_values),
+                    recovery_parameters,
+                )
+                updated_row = self._get_job_row(connection, row["job_id"])
+                if updated_row is None:
+                    raise RuntimeError(
+                        "A recovered investigation job could not be reloaded."
+                    )
+                recovered_rows.append(_investigation_job_from_row(updated_row))
+        return recovered_rows
+
+    def complete_investigation_job(
+        self,
+        job_id: str,
+        worker_id: str,
+        fencing_token: int,
+        result: InvestigationResult,
+    ) -> InvestigationJobRecord:
+        self._require_postgresql("Investigation job completion")
+        with self._engine.begin() as connection:
+            job_row = self._get_leased_job_row(
+                connection,
+                job_id,
+                worker_id,
+                fencing_token,
+            )
+            if job_row is None:
+                raise InvestigationJobLeaseLost(
+                    "The worker no longer owns a valid investigation job lease."
+                )
+            exception_id = connection.execute(
+                select(_message_errors.c.exception_id).where(
+                    _message_errors.c.id == job_row["message_error_id"]
+                )
+            ).scalar_one_or_none()
+            if exception_id is None or exception_id != result.exception_id:
+                raise ValueError(
+                    "Investigation result does not match the job's exception."
+                )
+            if result.prompt_version != job_row["prompt_version"]:
+                raise ValueError(
+                    "Investigation result prompt version does not match the job."
+                )
+
+            _insert_investigation_result(
+                connection,
+                result,
+                job_row["message_error_id"],
+            )
+            completed = connection.execute(
+                update(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.job_id == job_id,
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_owner == worker_id,
+                    _investigation_jobs.c.fencing_token == fencing_token,
+                    _investigation_jobs.c.lease_expires_at
+                    > func.clock_timestamp(),
+                )
+                .values(
+                    status="COMPLETED",
+                    result_investigation_id=result.investigation_id,
+                    finished_at=func.clock_timestamp(),
+                    lease_owner=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                    updated_at=func.clock_timestamp(),
+                )
+            )
+            if completed.rowcount != 1:
+                raise InvestigationJobLeaseLost(
+                    "The worker lost its lease before committing the result."
+                )
+            completed_row = self._get_job_row(connection, job_id)
+            if completed_row is None:
+                raise RuntimeError("The completed investigation job disappeared.")
+            return _investigation_job_from_row(completed_row)
+
+    def _require_postgresql(self, operation: str) -> None:
+        if self._engine.dialect.name != "postgresql":
+            raise RuntimeError(f"{operation} requires PostgreSQL.")
+
+    @staticmethod
+    def _get_idempotency_mapping(
+        connection: Connection,
+        scope: str,
+        idempotency_key: str,
+    ) -> Mapping[str, Any] | None:
+        return (
+            connection.execute(
+                select(_investigation_job_idempotency_keys).where(
+                    _investigation_job_idempotency_keys.c.idempotency_scope
+                    == scope,
+                    _investigation_job_idempotency_keys.c.idempotency_key
+                    == idempotency_key,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _get_active_job_row(
+        connection: Connection,
+        message_error_id: int,
+    ) -> Mapping[str, Any] | None:
+        return (
+            connection.execute(
+                select(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.message_error_id == message_error_id,
+                    _investigation_jobs.c.status.in_(
+                        ("QUEUED", "RUNNING", "RETRY_WAIT")
+                    ),
+                )
+                .order_by(
+                    _investigation_jobs.c.created_at.desc(),
+                    _investigation_jobs.c.job_id.desc(),
+                )
+                .limit(1)
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _get_job_row(
+        connection: Connection,
+        job_id: str,
+    ) -> Mapping[str, Any] | None:
+        return (
+            connection.execute(
+                select(_investigation_jobs).where(
+                    _investigation_jobs.c.job_id == job_id
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _get_leased_job_row(
+        connection: Connection,
+        job_id: str,
+        worker_id: str,
+        fencing_token: int,
+    ) -> Mapping[str, Any] | None:
+        return (
+            connection.execute(
+                select(_investigation_jobs)
+                .where(
+                    _investigation_jobs.c.job_id == job_id,
+                    _investigation_jobs.c.status == "RUNNING",
+                    _investigation_jobs.c.lease_owner == worker_id,
+                    _investigation_jobs.c.fencing_token == fencing_token,
+                    _investigation_jobs.c.lease_expires_at
+                    > func.clock_timestamp(),
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    @staticmethod
+    def _insert_idempotency_mapping(
+        connection: Connection,
+        idempotency_key: str,
+        request_fingerprint: str,
+        job_id: str,
+    ) -> None:
+        connection.execute(
+            insert(_investigation_job_idempotency_keys).values(
+                idempotency_scope=GLOBAL_IDEMPOTENCY_SCOPE,
+                idempotency_key=idempotency_key,
+                request_fingerprint=request_fingerprint,
+                job_id=job_id,
+            )
+        )
+
     def get_investigation(self, investigation_id: str) -> InvestigationResult | None:
         with self._engine.connect() as connection:
             header = connection.execute(
@@ -672,6 +1584,34 @@ def _insert_investigation_result(
             ):
                 item.setdefault(column_name, None)
         connection.execute(insert(_investigation_items), item_values)
+
+
+def _investigation_job_from_row(
+    row: Mapping[str, Any],
+) -> InvestigationJobRecord:
+    return InvestigationJobRecord(
+        job_id=row["job_id"],
+        message_error_id=row["message_error_id"],
+        status=row["status"],
+        request_fingerprint=row["request_fingerprint"],
+        prompt_version=row["prompt_version"],
+        attempt_count=row["attempt_count"],
+        max_attempts=row["max_attempts"],
+        provider_calls_used=row["provider_calls_used"],
+        max_provider_calls=row["max_provider_calls"],
+        available_at=row["available_at"],
+        lease_owner=row["lease_owner"],
+        lease_expires_at=row["lease_expires_at"],
+        heartbeat_at=row["heartbeat_at"],
+        fencing_token=row["fencing_token"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        result_investigation_id=row["result_investigation_id"],
+        last_error_code=row["last_error_code"],
+        last_error_message=row["last_error_message"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 def _migrate_legacy_schema(engine: Engine) -> None:

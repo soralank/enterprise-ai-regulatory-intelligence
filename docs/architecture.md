@@ -261,6 +261,12 @@ Sensitive information should be minimised in workflow state.
 
 The workflow must support checkpointing and recovery. Notification approval and delivery state must be durable so recovery cannot skip approval or create a duplicate send. A delivery with an unknown outcome must be reconciled before retrying.
 
+Investigation job persistence is an additive recovery foundation: PostgreSQL
+stores job state, idempotency keys, leases, and the shared provider-call budget
+separately from completed investigation results. The investigation API remains
+synchronous until a worker and asynchronous API contract are implemented; this
+persistence layer does not provide LangGraph checkpointing.
+
 ## 5. Agent Design Principles
 
 ### Principle 1: Deterministic First

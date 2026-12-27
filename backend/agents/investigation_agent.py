@@ -1,7 +1,10 @@
 from uuid import uuid4
 
 from backend.app.schemas.investigation import InvestigationResult
-from backend.app.services.investigation_repository import InvestigationRepository
+from backend.app.services.investigation_repository import (
+    InvestigationJobRecord,
+    InvestigationRepository,
+)
 from backend.app.services.llm_provider import LLMProvider
 from backend.tools.evidence_retrieval import EvidenceRetriever
 from backend.workflows.investigation_graph import build_investigation_graph
@@ -22,11 +25,16 @@ class InvestigationAgent:
             retry_delay_seconds=retry_delay_seconds,
         )
 
-    def investigate(self, exception_id: str) -> InvestigationResult:
+    def investigate(
+        self,
+        exception_id: str,
+        job: InvestigationJobRecord | None = None,
+    ) -> InvestigationResult:
         state = self._graph.invoke(
             {
                 "exception_id": exception_id,
                 "investigation_id": str(uuid4()),
+                "job": job,
                 "exception_record": None,
                 "evidence": None,
                 "findings": None,
