@@ -1,5 +1,5 @@
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_name: str = "Enterprise AI Regulatory Intelligence"
     app_version: str = "0.1.0"
     environment: str = "development"
+    cors_allowed_origins: list[str] = Field(default_factory=list)
     database_url: str = (
         "postgresql+psycopg://postgres:postgres@localhost:5432/regulatory_ai"
     )
@@ -21,6 +22,17 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def reject_production_wildcard_cors(self) -> "Settings":
+        if (
+            self.environment.lower() == "production"
+            and "*" in self.cors_allowed_origins
+        ):
+            raise ValueError(
+                "Wildcard CORS origins are not allowed in production."
+            )
+        return self
 
 
 settings = Settings()

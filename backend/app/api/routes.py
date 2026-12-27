@@ -1,7 +1,8 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from backend.agents.investigation_agent import InvestigationAgent
+from backend.app.schemas.exceptions import ExceptionListResponse
 from backend.app.schemas.investigation import InvestigationResult
 from backend.app.schemas.transaction import (
     TransactionBatchInput,
@@ -13,15 +14,20 @@ from backend.app.schemas.validation import (
     UTIGenerationResponse,
 )
 from backend.app.services.investigation_dependencies import (
+    get_exception_list_service,
     get_investigation_agent,
     get_investigation_repository,
+    get_transaction_validation_service,
 )
+from backend.app.services.exception_list_service import ExceptionListService
 from backend.app.services.investigation_repository import InvestigationRepository
 from backend.app.services.llm_provider import (
     LLMConfigurationError,
     LLMProviderError,
 )
-from backend.app.services.validation import validate_transactions
+from backend.app.services.transaction_validation_service import (
+    TransactionValidationService,
+)
 from backend.app.services.uti_generation import (
     UTIGenerationRateLimitExceeded,
     generate_uti,
@@ -35,6 +41,54 @@ from backend.workflows.investigation_graph import (
 router = APIRouter(prefix="/api/v1", tags=["Transactions"])
 
 
+@router.get(
+    "/exceptions",
+    response_model=ExceptionListResponse,
+    summary="List persisted exceptions",
+    description=(
+        "Returns one item per message error, ordered by created_at descending. "
+        "NOT_RECORDED means no related investigation result is persisted; it "
+        "does not distinguish an unattempted investigation from a failed attempt."
+    ),
+    tags=["Investigations"],
+)
+def list_exceptions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    error_code: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Exact match against the persisted error code.",
+    ),
+    severity: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=16,
+        description="Exact match against the persisted severity.",
+    ),
+    investigation_status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=20,
+        description=(
+            "Exact match against the latest persisted status, or NOT_RECORDED "
+            "when the exception has no persisted investigation."
+        ),
+    ),
+    exception_list_service: ExceptionListService = Depends(
+        get_exception_list_service
+    ),
+) -> ExceptionListResponse:
+    return exception_list_service.list_exceptions(
+        page=page,
+        page_size=page_size,
+        error_code=error_code,
+        severity=severity,
+        investigation_status=investigation_status,
+    )
+
+
 @router.post(
     "/transactions/preview",
     response_model=TransactionPreviewResponse,
@@ -42,11 +96,11 @@ router = APIRouter(prefix="/api/v1", tags=["Transactions"])
 )
 def preview_transaction(
     transaction: TransactionInput,
-    repository: InvestigationRepository = Depends(get_investigation_repository),
+    validation_service: TransactionValidationService = Depends(
+        get_transaction_validation_service
+    ),
 ) -> TransactionPreviewResponse:
-    result = validate_transactions([transaction])[0]
-    _persist_exceptions([transaction], [result], repository)
-    return result
+    return validation_service.validate_and_persist([transaction])[0]
 
 
 @router.post(
@@ -56,11 +110,11 @@ def preview_transaction(
 )
 def validate_transaction_batch(
     batch: TransactionBatchInput,
-    repository: InvestigationRepository = Depends(get_investigation_repository),
+    validation_service: TransactionValidationService = Depends(
+        get_transaction_validation_service
+    ),
 ) -> list[TransactionValidationResponse]:
-    results = validate_transactions(batch.transactions)
-    _persist_exceptions(batch.transactions, results, repository)
-    return results
+    return validation_service.validate_and_persist(batch.transactions)
 
 
 @router.post(
@@ -136,11 +190,3 @@ def generate_transaction_uti(request: Request) -> UTIGenerationResponse:
         ) from error
 
     return UTIGenerationResponse(uti=uti)
-
-
-def _persist_exceptions(
-    transactions: list[TransactionInput],
-    results: list[TransactionValidationResponse],
-    repository: InvestigationRepository,
-) -> None:
-    repository.save_validation_results(transactions, results)

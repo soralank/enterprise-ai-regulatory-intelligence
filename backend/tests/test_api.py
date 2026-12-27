@@ -1,9 +1,14 @@
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from backend.app.main import app
+from backend.app.core.config import Settings
+from backend.app.main import app, configure_cors
+from backend.app.services import investigation_dependencies
 from backend.app.services.investigation_dependencies import (
     get_investigation_repository,
 )
@@ -226,6 +231,7 @@ def test_schema_invalid_transaction_is_recorded_with_message_error(
     )
 
     assert response.status_code == 422
+    assert response.headers["X-Validation-Error-Persistence"] == "persisted"
     messages = query_rows(
         repository,
         "SELECT id, status, raw_payload FROM eairi_messages",
@@ -242,6 +248,123 @@ def test_schema_invalid_transaction_is_recorded_with_message_error(
     assert errors[0]["error_code"] == "SCHEMA_MISSING"
     assert "uti" in errors[0]["error_description"]
     assert query_rows(repository, "SELECT id FROM eairi_transaction_log") == []
+
+
+def test_schema_invalid_batch_records_item_errors_against_each_message(
+    request: pytest.FixtureRequest,
+):
+    repository = request.getfixturevalue("isolate_investigation_repository")
+    invalid = valid_transaction()
+    invalid["uti"] = "TXN2201"
+    invalid.pop("currency")
+    valid = valid_transaction()
+    valid["uti"] = "TXN2202"
+
+    response = client.post(
+        "/api/v1/transactions/validate",
+        json={"transactions": [invalid, valid]},
+    )
+
+    assert response.status_code == 422
+    assert response.headers["X-Validation-Error-Persistence"] == "persisted"
+    stored = query_rows(
+        repository,
+        """
+        SELECT m.raw_payload, e.error_code, e.field
+        FROM eairi_messages AS m
+        JOIN eairi_message_errors AS e ON e.message_id = m.id
+        ORDER BY m.id
+        """,
+    )
+    assert [row["error_code"] for row in stored] == [
+        "SCHEMA_MISSING",
+        "REQUEST_SCHEMA_INVALID",
+    ]
+    assert [row["field"] for row in stored] == ["currency", "request"]
+    assert "TXN2201" in stored[0]["raw_payload"]
+    assert "TXN2202" in stored[1]["raw_payload"]
+
+
+def test_schema_invalid_transaction_reports_persistence_failure():
+    class FailingRepository:
+        def save_schema_invalid_messages(
+            self,
+            messages: object,
+        ) -> None:
+            _ = messages
+            raise SQLAlchemyError("database unavailable")
+
+    app.dependency_overrides[get_investigation_repository] = (
+        lambda: FailingRepository()
+    )
+    transaction = valid_transaction()
+    transaction.pop("uti")
+
+    response = client.post(
+        "/api/v1/transactions/preview",
+        json=transaction,
+    )
+
+    assert response.status_code == 422
+    assert response.headers["X-Validation-Error-Persistence"] == "failed"
+    assert response.json()["detail"]
+
+
+def test_investigation_agent_uses_repository_dependency_override(monkeypatch):
+    def unexpected_repository_lookup():
+        pytest.fail("Agent factory bypassed its injected repository")
+
+    monkeypatch.setattr(
+        investigation_dependencies,
+        "get_investigation_repository",
+        unexpected_repository_lookup,
+    )
+
+    response = client.post(
+        "/api/v1/exceptions/missing-exception/investigate",
+    )
+
+    assert response.status_code == 404
+
+
+def test_configured_cors_allows_explicit_frontend_origin():
+    application = FastAPI()
+    configure_cors(application, ["http://localhost:5173"])
+
+    response = TestClient(application).options(
+        "/resource",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == (
+        "http://localhost:5173"
+    )
+
+
+def test_cors_allowed_origins_load_from_environment(monkeypatch):
+    monkeypatch.setenv(
+        "CORS_ALLOWED_ORIGINS",
+        '["http://localhost:3000"]',
+    )
+
+    configured = Settings()
+
+    assert configured.cors_allowed_origins == ["http://localhost:3000"]
+
+
+def test_production_rejects_wildcard_cors_origin():
+    with pytest.raises(ValidationError, match="Wildcard CORS origins"):
+        Settings.model_validate(
+            {
+                "environment": "production",
+                "cors_allowed_origins": ["*"],
+            }
+        )
 
 
 def test_zero_notional_is_invalid():

@@ -1,7 +1,6 @@
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from json import JSONDecodeError
 from typing import Any
 
 from sqlalchemy import (
@@ -17,7 +16,9 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    case,
     create_engine,
+    func,
     inspect,
     insert,
     select,
@@ -26,6 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection, Engine, make_url
 
+from backend.app.models import SchemaInvalidMessage
 from backend.app.schemas.investigation import (
     EvidenceDocument,
     EvidenceReference,
@@ -268,80 +270,19 @@ class InvestigationRepository:
                         {"message_id": message_id},
                     )
 
-    def save_schema_invalid_request(
+    def save_schema_invalid_messages(
         self,
-        raw_payload: bytes,
-        errors: Sequence[Mapping[str, Any]],
-        endpoint_path: str,
+        messages: Sequence[SchemaInvalidMessage],
     ) -> None:
-        raw_text = raw_payload.decode("utf-8", errors="replace")
-        try:
-            parsed_payload: Any = json.loads(raw_text)
-            payload_is_json = True
-        except JSONDecodeError:
-            parsed_payload = raw_text
-            payload_is_json = False
-
-        if (
-            payload_is_json
-            and endpoint_path.endswith("/transactions/validate")
-            and isinstance(parsed_payload, dict)
-            and isinstance(parsed_payload.get("transactions"), list)
-            and parsed_payload["transactions"]
-        ):
-            payloads = parsed_payload["transactions"]
-            payload_texts = [
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-                for payload in payloads
-            ]
-        else:
-            payloads = [parsed_payload]
-            payload_texts = [raw_text]
-
-        error_rows_by_index: list[list[dict[str, str]]] = [
-            [] for _ in payloads
-        ]
-        for error in errors:
-            location = error.get("loc", ())
-            error_index = _batch_item_index(location, endpoint_path)
-            error_row = {
-                "error_code": (
-                    "SCHEMA_"
-                    + str(error.get("type", "INVALID")).upper().replace(".", "_")
-                ),
-                "severity": ValidationSeverity.ERROR.value,
-                "field": _schema_error_field(location),
-                "error_description": _schema_error_description(error),
-            }
-            if error_index is not None and error_index < len(payloads):
-                error_rows_by_index[error_index].append(error_row)
-            else:
-                for rows in error_rows_by_index:
-                    rows.append(error_row)
-
-        for rows in error_rows_by_index:
-            if not rows:
-                rows.append(
-                    {
-                        "error_code": "REQUEST_SCHEMA_INVALID",
-                        "severity": ValidationSeverity.ERROR.value,
-                        "field": "request",
-                        "error_description": (
-                            "The request was not processed because another item "
-                            "in the request failed schema validation."
-                        ),
-                    }
-                )
-
+        if not messages:
+            return
         received_at = datetime.now(timezone.utc)
         with self._engine.begin() as connection:
-            for payload_text, error_rows in zip(
-                payload_texts, error_rows_by_index, strict=True
-            ):
+            for message in messages:
                 message_id = connection.execute(
                     insert(_messages)
                     .values(
-                        raw_payload=payload_text,
+                        raw_payload=message.raw_payload,
                         status="INVALID",
                         received_ts=received_at,
                     )
@@ -354,9 +295,12 @@ class InvestigationRepository:
                             "message_id": message_id,
                             "exception_id": None,
                             "created_ts": received_at,
-                            **error_row,
+                            "error_code": issue.code,
+                            "severity": issue.severity,
+                            "field": issue.field,
+                            "error_description": issue.description,
                         }
-                        for error_row in error_rows
+                        for issue in message.errors
                     ],
                 )
 
@@ -468,6 +412,103 @@ class InvestigationRepository:
             transaction=transaction,
             created_at=_utc_datetime(row["created_ts"]),
         )
+
+    def list_exceptions(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        error_code: str | None = None,
+        severity: str | None = None,
+        investigation_status: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        ranked_investigations = (
+            select(
+                _investigations.c.message_error_id,
+                _investigations.c.investigation_id,
+                _investigations.c.status,
+                func.row_number()
+                .over(
+                    partition_by=_investigations.c.message_error_id,
+                    order_by=(
+                        _investigations.c.created_at.desc(),
+                        _investigations.c.investigation_id.desc(),
+                    ),
+                )
+                .label("investigation_rank"),
+            )
+            .subquery()
+        )
+        latest_investigation = (
+            select(
+                ranked_investigations.c.message_error_id,
+                ranked_investigations.c.investigation_id,
+                ranked_investigations.c.status,
+            )
+            .where(ranked_investigations.c.investigation_rank == 1)
+            .subquery()
+        )
+        from_clause = (
+            _message_errors.join(
+                _messages,
+                _messages.c.id == _message_errors.c.message_id,
+            )
+            .outerjoin(
+                latest_investigation,
+                latest_investigation.c.message_error_id == _message_errors.c.id,
+            )
+        )
+        persisted_status = case(
+            (
+                latest_investigation.c.investigation_id.is_(None),
+                "NOT_RECORDED",
+            ),
+            else_=latest_investigation.c.status,
+        )
+        filters = []
+        if error_code is not None:
+            filters.append(_message_errors.c.error_code == error_code)
+        if severity is not None:
+            filters.append(_message_errors.c.severity == severity)
+        if investigation_status == "NOT_RECORDED":
+            filters.append(latest_investigation.c.investigation_id.is_(None))
+        elif investigation_status is not None:
+            filters.append(latest_investigation.c.status == investigation_status)
+
+        count_statement = (
+            select(func.count(_message_errors.c.id))
+            .select_from(from_clause)
+            .where(*filters)
+        )
+        rows_statement = (
+            select(
+                _message_errors.c.id.label("message_error_id"),
+                _message_errors.c.message_id,
+                _message_errors.c.exception_id,
+                _message_errors.c.error_code,
+                _message_errors.c.severity,
+                _message_errors.c.field,
+                _message_errors.c.error_description.label("description"),
+                _message_errors.c.created_ts.label("created_at"),
+                _messages.c.uti,
+                latest_investigation.c.investigation_id,
+                persisted_status.label("investigation_status"),
+            )
+            .select_from(from_clause)
+            .where(*filters)
+            .order_by(
+                _message_errors.c.created_ts.desc(),
+                _message_errors.c.id.desc(),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+
+        with self._engine.connect() as connection:
+            total_count = connection.execute(count_statement).scalar_one()
+            rows = connection.execute(rows_statement).mappings().all()
+
+        return [dict(row) for row in rows], total_count
 
     def save_investigation(self, result: InvestigationResult) -> None:
         with self._engine.begin() as connection:
@@ -905,32 +946,6 @@ def _drop_legacy_objects(
         connection.exec_driver_sql(
             "DROP FUNCTION IF EXISTS maintain_transaction_log_current_row()"
         )
-
-
-def _batch_item_index(location: Any, endpoint_path: str) -> int | None:
-    if not endpoint_path.endswith("/transactions/validate"):
-        return None
-
-    try:
-        transactions_position = location.index("transactions")
-        item_index = location[transactions_position + 1]
-    except (AttributeError, IndexError, ValueError):
-        return None
-
-    return item_index if isinstance(item_index, int) else None
-
-
-def _schema_error_field(location: Any) -> str:
-    if not isinstance(location, Sequence) or isinstance(location, (str, bytes)):
-        return "request"
-    field = next((part for part in reversed(location) if isinstance(part, str)), None)
-    return field or "request"
-
-
-def _schema_error_description(error: Mapping[str, Any]) -> str:
-    location = error.get("loc", ())
-    location_text = ".".join(str(part) for part in location) or "request"
-    return f"{location_text}: {error.get('msg', 'Invalid request')}"
 
 
 def _utc_datetime(value: datetime) -> datetime:

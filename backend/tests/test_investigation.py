@@ -76,12 +76,17 @@ def validation_exception() -> ValidationException:
     )
 
 
-class StaticEvidenceRetriever:
+class StaticEvidenceRetriever(EvidenceRetriever):
+    def __init__(self) -> None:
+        pass
+
     def retrieve(
         self,
         record: ValidatedExceptionRecord,
+        limit: int = 3,
     ) -> list[EvidenceDocument]:
-        return [EVIDENCE]
+        _ = record
+        return [EVIDENCE][:limit]
 
 
 class FakeLLMProvider:
@@ -102,8 +107,10 @@ class FakeLLMProvider:
             ).model_dump_json()
         ]
         self.calls = 0
+        self.last_prompts: tuple[str, str] | None = None
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
+        self.last_prompts = (system_prompt, user_prompt)
         response = self.responses[min(self.calls, len(self.responses) - 1)]
         self.calls += 1
         return response
@@ -442,9 +449,11 @@ def test_transient_provider_failures_are_bounded(repository):
 
     class TransientProvider:
         calls = 0
+        last_prompts: tuple[str, str] | None = None
 
         def generate(self, system_prompt: str, user_prompt: str) -> str:
             self.calls += 1
+            self.last_prompts = (system_prompt, user_prompt)
             raise LLMTransientError("temporary network failure")
 
     provider = TransientProvider()
