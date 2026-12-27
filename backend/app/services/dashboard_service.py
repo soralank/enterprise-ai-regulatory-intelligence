@@ -34,6 +34,7 @@ class DashboardService:
         start_at: datetime | None,
         end_at: datetime | None,
         recent_limit: int,
+        client_id: str | None = None,
     ) -> DashboardSummaryResponse:
         generated_at = _utc_now()
         start_at, end_at = _normalize_period(
@@ -45,6 +46,7 @@ class DashboardService:
             start_at=start_at,
             end_at=end_at,
             recent_limit=recent_limit,
+            client_id=client_id,
         )
         days = _period_days(start_at, end_at)
 

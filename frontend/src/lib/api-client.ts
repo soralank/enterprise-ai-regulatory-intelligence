@@ -86,6 +86,7 @@ export async function apiRequest<T>(
   try {
     response = await fetch(`${apiBaseUrl}${normalizedPath}`, {
       ...init,
+      credentials: 'include',
       headers,
     })
   } catch (cause) {

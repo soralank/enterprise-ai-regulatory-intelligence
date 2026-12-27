@@ -14,6 +14,7 @@ class SchemaErrorRepository(Protocol):
     def save_schema_invalid_messages(
         self,
         messages: Sequence[SchemaInvalidMessage],
+        client_id: str | None = None,
     ) -> None: ...
 
 
@@ -26,13 +27,19 @@ class SchemaErrorPersistenceService:
         raw_payload: bytes,
         errors: Sequence[Mapping[str, Any]],
         endpoint_path: str,
+        client_id: str | None = None,
     ) -> None:
         messages = _build_schema_invalid_messages(
             raw_payload,
             errors,
             endpoint_path,
         )
-        self._repository.save_schema_invalid_messages(messages)
+        if client_id is None:
+            self._repository.save_schema_invalid_messages(messages)
+        else:
+            self._repository.save_schema_invalid_messages(
+                messages, client_id=client_id
+            )
 
 
 def _build_schema_invalid_messages(

@@ -3,12 +3,27 @@
 
 ## 1. Identity and Access
 
+Client and administrator access uses local email/password credentials. Password
+verifiers use Argon2id. The backend issues an opaque 12-hour session token in an
+HttpOnly, SameSite=Lax cookie and stores only its SHA-256 digest. Production
+cookies are Secure. Logout revokes the server-side session.
+
+Accounts and memberships are provisioned from the backend with
+`python -m backend.scripts.provision_auth_user`; there is no public account
+creation endpoint. `ADMIN` provisions a platform administrator. `CLIENT_ADMIN`
+and `CLIENT_USER` are restricted to the client attached to their membership.
+Legacy OWNER, SUBMITTER, and VIEWER memberships map to client administrator or
+client user access.
+
+New transaction records are assigned to the authenticated client. Exception,
+investigation, and dashboard queries apply that client scope in the backend.
+Unassigned legacy records remain visible only to platform administrators.
+
 Initial roles:
 
-- Administrator
-- Investigator
-- Reviewer
-- Read-only Auditor
+- Platform administrator
+- Client administrator
+- Client user
 
 ## 2. LLM Security
 

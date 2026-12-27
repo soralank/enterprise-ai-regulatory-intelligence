@@ -9,6 +9,7 @@ langgraph
 sqlalchemy
 psycopg[binary]
 python-dotenv
+argon2-cffi>=23.1.0
 pytest
 httpx
 alembic

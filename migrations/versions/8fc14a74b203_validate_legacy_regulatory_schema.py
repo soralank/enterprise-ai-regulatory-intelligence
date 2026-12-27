@@ -184,6 +184,16 @@ def _include_legacy_core_object(
     if table is not None and table.name not in LEGACY_CORE_TABLE_NAMES:
         return False
 
+    # Tenant ownership is added by the later authentication migration. Keep
+    # this baseline validator focused on the original regulatory schema.
+    if (
+        type_ == "column"
+        and table is not None
+        and table.name == "eairi_messages"
+        and name == "client_id"
+    ):
+        return False
+
     return not (
         type_ == "index"
         and name == "eairi_uq_transaction_current_identity"

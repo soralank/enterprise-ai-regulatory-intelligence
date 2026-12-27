@@ -1,5 +1,6 @@
 
 import logging
+import inspect
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -9,10 +10,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.app.api.routes import router
+from backend.app.api.routes import auth_router, router
 from backend.app.core.config import settings
 from backend.app.services.dashboard_dependencies import (
     close_dashboard_dependencies,
+)
+from backend.app.services.auth_dependencies import (
+    close_authentication_dependencies,
+    get_authentication_service,
+    get_current_user,
 )
 from backend.app.services.investigation_dependencies import (
     close_investigation_dependencies,
@@ -35,6 +41,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     close_dashboard_dependencies()
     close_knowledge_dependencies()
     close_investigation_dependencies()
+    close_authentication_dependencies()
 
 
 def configure_cors(application: FastAPI, allowed_origins: list[str]) -> None:
@@ -59,6 +66,7 @@ app = FastAPI(
 )
 
 configure_cors(app, settings.cors_allowed_origins)
+app.include_router(auth_router)
 app.include_router(router)
 
 
@@ -72,6 +80,22 @@ async def record_schema_invalid_transaction(
         "/api/v1/transactions/validate",
     }:
         try:
+            user_provider = request.app.dependency_overrides.get(
+                get_current_user
+            )
+            if user_provider is None:
+                authenticated_user = get_authentication_service().authenticate(
+                    request.cookies.get(SESSION_COOKIE_NAME)
+                )
+            else:
+                try:
+                    authenticated_user = user_provider()
+                except TypeError:
+                    authenticated_user = user_provider(request)
+                if inspect.isawaitable(authenticated_user):
+                    authenticated_user = await authenticated_user
+            if authenticated_user is None:
+                return await request_validation_exception_handler(request, error)
             repository_provider = request.app.dependency_overrides.get(
                 get_investigation_repository,
                 get_investigation_repository,
@@ -81,6 +105,11 @@ async def record_schema_invalid_transaction(
                 await request.body(),
                 error.errors(),
                 request.url.path,
+                client_id=(
+                    None
+                    if authenticated_user.role == "PLATFORM_ADMIN"
+                    else authenticated_user.client_id
+                ),
             )
         except SQLAlchemyError:
             logger.exception(

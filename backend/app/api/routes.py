@@ -1,6 +1,6 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import AwareDatetime
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import AwareDatetime, BaseModel, Field
 
 from backend.agents.investigation_agent import InvestigationAgent
 from backend.app.schemas.dashboard import DashboardSummaryResponse
@@ -21,12 +21,22 @@ from backend.app.schemas.validation import (
     TransactionValidationResponse,
     UTIGenerationResponse,
 )
+from backend.app.core.config import settings
 from backend.app.services.dashboard_dependencies import (
     get_dashboard_service,
 )
 from backend.app.services.dashboard_service import (
     DashboardDateRangeError,
     DashboardService,
+)
+from backend.app.services.auth_dependencies import (
+    get_current_user,
+    get_authentication_service,
+)
+from backend.app.services.authentication import (
+    SESSION_COOKIE_NAME,
+    AuthenticatedUser,
+    AuthenticationService,
 )
 from backend.app.services.exception_list_service import ExceptionListService
 from backend.app.services.investigation_dependencies import (
@@ -57,7 +67,79 @@ from backend.workflows.investigation_graph import (
     ValidatedExceptionNotFound,
 )
 
-router = APIRouter(prefix="/api/v1", tags=["Transactions"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["Transactions"],
+    dependencies=[Depends(get_current_user)],
+)
+auth_router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class SessionResponse(BaseModel):
+    user_id: str
+    email: str
+    role: str
+    client_id: str
+    client_name: str
+
+
+def _session_response(user: AuthenticatedUser) -> SessionResponse:
+    return SessionResponse(
+        user_id=user.user_id,
+        email=user.email,
+        role=user.role,
+        client_id=user.client_id,
+        client_name=user.client_name,
+    )
+
+
+@auth_router.post("/login", response_model=SessionResponse)
+def login(
+    payload: LoginRequest,
+    response: Response,
+    auth: AuthenticationService = Depends(get_authentication_service),
+) -> SessionResponse:
+    authenticated = auth.login(payload.email, payload.password)
+    if authenticated is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email or password is incorrect.",
+        )
+    token, user = authenticated
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        httponly=True,
+        secure=settings.environment.lower() not in {"development", "test"},
+        samesite="lax",
+        max_age=12 * 60 * 60,
+        path="/",
+    )
+    return _session_response(user)
+
+
+@auth_router.get("/session", response_model=SessionResponse)
+def get_session(
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> SessionResponse:
+    return _session_response(user)
+
+
+@auth_router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    request: Request,
+    response: Response,
+    auth: AuthenticationService = Depends(get_authentication_service),
+) -> Response:
+    auth.logout(request.cookies.get(SESSION_COOKIE_NAME))
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", samesite="lax")
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @router.get(
@@ -70,6 +152,7 @@ def get_dashboard_summary(
     from_: AwareDatetime | None = Query(default=None, alias="from"),
     to: AwareDatetime | None = Query(default=None),
     recent_limit: int = Query(default=10, ge=1, le=50),
+    user: AuthenticatedUser = Depends(get_current_user),
     dashboard_service: DashboardService = Depends(get_dashboard_service),
 ) -> DashboardSummaryResponse:
     try:
@@ -77,6 +160,7 @@ def get_dashboard_summary(
             start_at=from_,
             end_at=to,
             recent_limit=recent_limit,
+            client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
         )
     except DashboardDateRangeError as error:
         raise HTTPException(
@@ -181,6 +265,7 @@ def list_exceptions(
             "when the exception has no persisted investigation."
         ),
     ),
+    user: AuthenticatedUser = Depends(get_current_user),
     exception_list_service: ExceptionListService = Depends(
         get_exception_list_service
     ),
@@ -191,6 +276,7 @@ def list_exceptions(
         error_code=error_code,
         severity=severity,
         investigation_status=investigation_status,
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
     )
 
 
@@ -201,11 +287,15 @@ def list_exceptions(
 )
 def preview_transaction(
     transaction: TransactionInput,
+    user: AuthenticatedUser = Depends(get_current_user),
     validation_service: TransactionValidationService = Depends(
         get_transaction_validation_service
     ),
 ) -> TransactionPreviewResponse:
-    return validation_service.validate_and_persist([transaction])[0]
+    return validation_service.validate_and_persist(
+        [transaction],
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
+    )[0]
 
 
 @router.post(
@@ -215,11 +305,15 @@ def preview_transaction(
 )
 def validate_transaction_batch(
     batch: TransactionBatchInput,
+    user: AuthenticatedUser = Depends(get_current_user),
     validation_service: TransactionValidationService = Depends(
         get_transaction_validation_service
     ),
 ) -> list[TransactionValidationResponse]:
-    return validation_service.validate_and_persist(batch.transactions)
+    return validation_service.validate_and_persist(
+        batch.transactions,
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
+    )
 
 
 @router.post(
@@ -230,8 +324,14 @@ def validate_transaction_batch(
 )
 def investigate_exception(
     exception_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
     agent: InvestigationAgent = Depends(get_investigation_agent),
+    repository: InvestigationRepository = Depends(get_investigation_repository),
 ) -> InvestigationResult:
+    if user.role != "PLATFORM_ADMIN" and repository.get_exception(
+        exception_id, client_id=user.client_id
+    ) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Validated exception was not found.")
     try:
         return agent.investigate(exception_id)
     except ValidatedExceptionNotFound as error:
@@ -262,9 +362,13 @@ def investigate_exception(
 )
 def get_investigation(
     investigation_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
     repository: InvestigationRepository = Depends(get_investigation_repository),
 ) -> InvestigationResult:
-    result = repository.get_investigation(investigation_id)
+    result = repository.get_investigation(
+        investigation_id,
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
+    )
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

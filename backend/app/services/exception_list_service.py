@@ -15,6 +15,7 @@ class ExceptionListRepository(Protocol):
         error_code: str | None = None,
         severity: str | None = None,
         investigation_status: str | None = None,
+        client_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]: ...
 
 
@@ -30,6 +31,7 @@ class ExceptionListService:
         error_code: str | None = None,
         severity: str | None = None,
         investigation_status: str | None = None,
+        client_id: str | None = None,
     ) -> ExceptionListResponse:
         rows, total_count = self._repository.list_exceptions(
             page=page,
@@ -37,6 +39,7 @@ class ExceptionListService:
             error_code=error_code,
             severity=severity,
             investigation_status=investigation_status,
+            client_id=client_id,
         )
         return ExceptionListResponse(
             items=[ExceptionListItem.model_validate(row) for row in rows],

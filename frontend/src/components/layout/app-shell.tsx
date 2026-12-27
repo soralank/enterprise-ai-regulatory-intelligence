@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpenText,
   BriefcaseBusiness,
-  ChevronDown,
   ClipboardList,
   Landmark,
   LayoutDashboard,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
+import { getAuthSession, logout } from '@/features/auth/api'
 import { cn } from '@/lib/utils'
 
 const navigationItems = [
@@ -24,6 +25,20 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [isDesktop, setIsDesktop] = useState(false)
   const { pathname } = useLocation()
+  const queryClient = useQueryClient()
+  const { data: session } = useQuery({
+    queryKey: ['auth', 'session'],
+    queryFn: ({ signal }) => getAuthSession(signal),
+    retry: false,
+    staleTime: 60_000,
+  })
+  const signOut = useMutation({
+    mutationFn: logout,
+    onSettled: async () => {
+      queryClient.clear()
+      window.location.assign('/login')
+    },
+  })
   const currentPage =
     navigationItems.find((item) => pathname.startsWith(item.to))?.label ??
     'Overview'
@@ -140,15 +155,27 @@ export function AppShell() {
               </p>
             </div>
           </div>
-          <Button
-            className="gap-2 text-slate-600"
-            size="sm"
-            variant="ghost"
-          >
-            <span className="size-2 rounded-full bg-emerald-500" />
-            Workspace
-            <ChevronDown aria-hidden="true" size={15} />
-          </Button>
+          <div className="flex items-center gap-3">
+            <div className="hidden text-right sm:block">
+              <p className="max-w-48 truncate text-xs font-semibold text-slate-800">
+                {session?.email}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {session?.role === 'PLATFORM_ADMIN'
+                  ? 'Administrator'
+                  : session?.client_name}
+              </p>
+            </div>
+            <Button
+              className="text-slate-600"
+              disabled={signOut.isPending}
+              onClick={() => signOut.mutate()}
+              size="sm"
+              variant="ghost"
+            >
+              {signOut.isPending ? 'Signing out…' : 'Sign out'}
+            </Button>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] px-4 py-8 md:px-8 md:py-10">

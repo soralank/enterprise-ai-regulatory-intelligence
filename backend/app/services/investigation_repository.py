@@ -104,6 +104,7 @@ _messages = Table(
     "eairi_messages",
     _metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("client_id", String(36)),
     *_message_data_columns(),
     CheckConstraint(
         "status IN ('VALID', 'INVALID')",
@@ -505,6 +506,7 @@ class InvestigationRepository:
         self,
         transactions: list[TransactionInput],
         results: list[TransactionValidationResponse],
+        client_id: str | None = None,
     ) -> None:
         records = list(zip(transactions, results, strict=True))
         if not records:
@@ -524,6 +526,8 @@ class InvestigationRepository:
                     "status": result.status,
                     "received_ts": received_at,
                 }
+                if client_id is not None:
+                    message_values["client_id"] = client_id
                 message_id = connection.execute(
                     insert(_messages)
                     .values(**message_values)
@@ -556,19 +560,23 @@ class InvestigationRepository:
     def save_schema_invalid_messages(
         self,
         messages: Sequence[SchemaInvalidMessage],
+        client_id: str | None = None,
     ) -> None:
         if not messages:
             return
         received_at = datetime.now(timezone.utc)
         with self._engine.begin() as connection:
             for message in messages:
+                message_values = {
+                    "raw_payload": message.raw_payload,
+                    "status": "INVALID",
+                    "received_ts": received_at,
+                }
+                if client_id is not None:
+                    message_values["client_id"] = client_id
                 message_id = connection.execute(
                     insert(_messages)
-                    .values(
-                        raw_payload=message.raw_payload,
-                        status="INVALID",
-                        received_ts=received_at,
-                    )
+                    .values(**message_values)
                     .returning(_messages.c.id)
                 ).scalar_one()
                 connection.execute(
@@ -625,7 +633,9 @@ class InvestigationRepository:
     ) -> None:
         self.save_exceptions([(exception, transaction)])
 
-    def get_exception(self, exception_id: str) -> ValidatedExceptionRecord | None:
+    def get_exception(
+        self, exception_id: str, *, client_id: str | None = None
+    ) -> ValidatedExceptionRecord | None:
         transaction_columns = [
             _messages.c[name].label(f"transaction_{name}")
             for name in (
@@ -657,6 +667,8 @@ class InvestigationRepository:
             .join(_messages, _messages.c.id == _message_errors.c.message_id)
             .where(_message_errors.c.exception_id == exception_id)
         )
+        if client_id is not None:
+            statement = statement.where(_messages.c.client_id == client_id)
         with self._engine.connect() as connection:
             row = connection.execute(statement).mappings().one_or_none()
 
@@ -704,6 +716,7 @@ class InvestigationRepository:
         error_code: str | None = None,
         severity: str | None = None,
         investigation_status: str | None = None,
+        client_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         ranked_investigations = (
             select(
@@ -749,6 +762,8 @@ class InvestigationRepository:
             else_=latest_investigation.c.status,
         )
         filters = []
+        if client_id is not None:
+            filters.append(_messages.c.client_id == client_id)
         if error_code is not None:
             filters.append(_message_errors.c.error_code == error_code)
         if severity is not None:
@@ -1435,13 +1450,25 @@ class InvestigationRepository:
             )
         )
 
-    def get_investigation(self, investigation_id: str) -> InvestigationResult | None:
+    def get_investigation(
+        self, investigation_id: str, *, client_id: str | None = None
+    ) -> InvestigationResult | None:
         with self._engine.connect() as connection:
-            header = connection.execute(
-                select(_investigations).where(
-                    _investigations.c.investigation_id == investigation_id
+            statement = select(_investigations).where(
+                _investigations.c.investigation_id == investigation_id
+            )
+            if client_id is not None:
+                statement = statement.where(
+                    _investigations.c.message_error_id.in_(
+                        select(_message_errors.c.id)
+                        .join(
+                            _messages,
+                            _messages.c.id == _message_errors.c.message_id,
+                        )
+                        .where(_messages.c.client_id == client_id)
+                    )
                 )
-            ).mappings().one_or_none()
+            header = connection.execute(statement).mappings().one_or_none()
             if header is None:
                 return None
             items = connection.execute(

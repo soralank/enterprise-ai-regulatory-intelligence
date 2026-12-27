@@ -13,7 +13,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from backend.app.core.config import settings
 
 ROOT = Path(__file__).resolve().parents[2]
-HEAD_REVISION = "8fc14a74b203"
+HEAD_REVISION = "31a7c4e8d2f1"
 PRE_VALIDATION_REVISION = "d3c42f9a17b6"
 LEGACY_CORE_TABLES = {
     "eairi_messages",
@@ -95,6 +95,17 @@ def test_clean_schema_upgrades_to_head(empty_postgres_schema):
             "eairi_investigation_jobs",
             "eairi_investigation_job_idempotency_keys",
         } <= table_names
+        assert {
+            "eairi_clients",
+            "eairi_auth_users",
+            "eairi_client_memberships",
+            "eairi_client_credentials",
+            "eairi_auth_sessions",
+        } <= table_names
+        assert "client_id" in {
+            column["name"]
+            for column in inspector.get_columns("eairi_messages", schema=schema_name)
+        }
         assert "eairi_transaction_current" in inspector.get_view_names(
             schema=schema_name
         )
@@ -130,3 +141,138 @@ def test_upgrade_refuses_unversioned_partial_schema(
 
     with pytest.raises(RuntimeError, match="unversioned, non-empty"):
         command.upgrade(alembic_config, "head")
+
+
+def test_existing_auth_schema_upgrades_without_losing_client_records(
+    empty_postgres_schema,
+):
+    admin_engine, schema_url, schema_name, alembic_config = empty_postgres_schema
+    command.upgrade(alembic_config, "8fc14a74b203")
+
+    with admin_engine.begin() as connection:
+        connection.execute(text(f"""
+            CREATE TABLE "{schema_name}".eairi_clients (
+                client_id VARCHAR(36) PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                status VARCHAR(12) NOT NULL
+                    CHECK (status IN ('ACTIVE', 'DISABLED')),
+                created_at TIMESTAMPTZ NOT NULL
+            )
+        """))
+        connection.execute(text(f"""
+            CREATE TABLE "{schema_name}".eairi_auth_users (
+                user_id VARCHAR(36) PRIMARY KEY,
+                issuer TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                status VARCHAR(12) NOT NULL
+                    CHECK (status IN ('ACTIVE', 'DISABLED')),
+                created_at TIMESTAMPTZ NOT NULL,
+                UNIQUE (issuer, subject)
+            )
+        """))
+        connection.execute(text(f"""
+            CREATE TABLE "{schema_name}".eairi_client_memberships (
+                client_id VARCHAR(36) NOT NULL,
+                user_id VARCHAR(36) NOT NULL,
+                role VARCHAR(16) NOT NULL
+                    CHECK (role IN ('OWNER', 'ADMIN', 'SUBMITTER', 'VIEWER')),
+                status VARCHAR(12) NOT NULL
+                    CHECK (status IN ('ACTIVE', 'DISABLED')),
+                created_at TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (client_id, user_id)
+            )
+        """))
+        connection.execute(text(f"""
+            CREATE TABLE "{schema_name}".eairi_client_credentials (
+                credential_id VARCHAR(36) PRIMARY KEY,
+                client_id VARCHAR(36) NOT NULL,
+                auth_method VARCHAR(16) NOT NULL
+                    CHECK (auth_method IN ('CLIENT_SECRET', 'MTLS', 'SFTP_SSH')),
+                credential_ref TEXT NOT NULL,
+                secret_verifier BYTEA,
+                status VARCHAR(12) NOT NULL
+                    CHECK (status IN ('ACTIVE', 'DISABLED', 'REVOKED')),
+                expires_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL,
+                UNIQUE (client_id, credential_ref)
+            )
+        """))
+        connection.execute(text(f"""
+            CREATE TABLE "{schema_name}".eairi_auth_sessions (
+                session_id VARCHAR(36) PRIMARY KEY,
+                client_id VARCHAR(36) NOT NULL,
+                user_id VARCHAR(36),
+                credential_id VARCHAR(36),
+                auth_method VARCHAR(16) NOT NULL,
+                session_token_hash BYTEA UNIQUE,
+                issued_at TIMESTAMPTZ NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                revoked_at TIMESTAMPTZ,
+                CHECK (expires_at > issued_at),
+                CHECK ((user_id IS NOT NULL AND credential_id IS NULL)
+                    OR (user_id IS NULL AND credential_id IS NOT NULL))
+            )
+        """))
+        connection.execute(text(f"""
+            INSERT INTO "{schema_name}".eairi_clients
+                (client_id, display_name, status, created_at)
+            VALUES ('existing-client', 'Existing Client', 'ACTIVE', CURRENT_TIMESTAMP)
+        """))
+        connection.execute(text(f"""
+            INSERT INTO "{schema_name}".eairi_auth_users
+                (user_id, issuer, subject, status, created_at)
+            VALUES ('existing-user', 'local', 'existing@example.test',
+                    'ACTIVE', CURRENT_TIMESTAMP)
+        """))
+        connection.execute(text(f"""
+            INSERT INTO "{schema_name}".eairi_client_memberships
+                (client_id, user_id, role, status, created_at)
+            VALUES ('existing-client', 'existing-user', 'OWNER', 'ACTIVE',
+                    CURRENT_TIMESTAMP)
+        """))
+        connection.execute(text(f"""
+            INSERT INTO "{schema_name}".eairi_client_credentials
+                (credential_id, client_id, auth_method, credential_ref,
+                 secret_verifier, status, created_at)
+            VALUES ('existing-credential', 'existing-client', 'CLIENT_SECRET',
+                    'legacy-ref', NULL, 'ACTIVE', CURRENT_TIMESTAMP)
+        """))
+
+    command.upgrade(alembic_config, "head")
+
+    engine = create_engine(schema_url)
+    try:
+        with engine.begin() as connection:
+            assert connection.execute(
+                text(
+                    "SELECT display_name FROM eairi_clients "
+                    "WHERE client_id = 'existing-client'"
+                )
+            ).scalar_one() == "Existing Client"
+            assert connection.execute(
+                text(
+                    "SELECT role FROM eairi_client_memberships "
+                    "WHERE user_id = 'existing-user'"
+                )
+            ).scalar_one() == "OWNER"
+            assert connection.execute(
+                text(
+                    "SELECT auth_method FROM eairi_client_credentials "
+                    "WHERE credential_id = 'existing-credential'"
+                )
+            ).scalar_one() == "CLIENT_SECRET"
+            connection.execute(text("""
+                INSERT INTO eairi_client_memberships
+                    (client_id, user_id, role, status, created_at)
+                VALUES ('existing-client', 'new-user', 'CLIENT_USER', 'ACTIVE',
+                        CURRENT_TIMESTAMP)
+            """))
+            connection.execute(text("""
+                INSERT INTO eairi_client_credentials
+                    (credential_id, client_id, auth_method, credential_ref,
+                     secret_verifier, status, created_at)
+                VALUES ('new-credential', 'existing-client', 'PASSWORD',
+                        'new-user', NULL, 'ACTIVE', CURRENT_TIMESTAMP)
+            """))
+    finally:
+        engine.dispose()

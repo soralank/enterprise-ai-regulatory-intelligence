@@ -32,17 +32,24 @@ class DashboardRepository:
         start_at: datetime,
         end_at: datetime,
         recent_limit: int,
+        client_id: str | None = None,
     ) -> dict[str, Any]:
+        client_filter = " AND messages.client_id = :client_id" if client_id else ""
+        error_client_filter = (
+            " AND owned_messages.client_id = :client_id" if client_id else ""
+        )
         day_expression = self._utc_day_expression
         submission_day = day_expression("messages.received_ts")
         exception_day = day_expression("errors.created_ts")
         investigation_day = day_expression("investigations.created_at")
-        period_latest_investigation_cte = """
+        period_latest_investigation_cte = f"""
             WITH period_errors AS (
-                SELECT id
-                FROM eairi_message_errors
-                WHERE created_ts >= :start_at
-                  AND created_ts < :end_at
+                SELECT errors.id
+                FROM eairi_message_errors AS errors
+                JOIN eairi_messages AS messages ON messages.id = errors.message_id
+                WHERE errors.created_ts >= :start_at
+                  AND errors.created_ts < :end_at
+                  {client_filter}
             ),
             ranked_investigations AS (
                 SELECT
@@ -68,6 +75,7 @@ class DashboardRepository:
         date_parameters = {
             "start_at": start_at,
             "end_at": end_at,
+            **({"client_id": client_id} if client_id else {}),
         }
 
         with self._engine.connect() as connection:
@@ -86,6 +94,7 @@ class DashboardRepository:
                         FROM eairi_messages AS messages
                         WHERE messages.received_ts >= :start_at
                           AND messages.received_ts < :end_at
+                          {client_filter}
                         GROUP BY activity_date, messages.status
                         ORDER BY activity_date, messages.status
                         """
@@ -113,6 +122,11 @@ class DashboardRepository:
                           ON latest_investigation.message_error_id = errors.id
                         WHERE errors.created_ts >= :start_at
                           AND errors.created_ts < :end_at
+                          AND EXISTS (
+                              SELECT 1 FROM eairi_messages AS owned_messages
+                              WHERE owned_messages.id = errors.message_id
+                              {error_client_filter}
+                          )
                         GROUP BY activity_date, errors.severity
                         ORDER BY activity_date, errors.severity
                         """
@@ -128,8 +142,13 @@ class DashboardRepository:
                             investigations.status AS status,
                             COUNT(*) AS record_count
                         FROM eairi_investigations AS investigations
+                        JOIN eairi_message_errors AS errors
+                          ON errors.id = investigations.message_error_id
+                        JOIN eairi_messages AS messages
+                          ON messages.id = errors.message_id
                         WHERE investigations.created_at >= :start_at
                           AND investigations.created_at < :end_at
+                          {client_filter}
                         GROUP BY activity_date, investigations.status
                         ORDER BY activity_date, investigations.status
                         """
@@ -165,6 +184,7 @@ class DashboardRepository:
                           ON latest_investigation.message_error_id = errors.id
                         WHERE errors.created_ts >= :start_at
                           AND errors.created_ts < :end_at
+                          {client_filter}
                         ORDER BY errors.created_ts DESC, errors.id DESC
                         LIMIT :recent_limit
                         """
@@ -173,10 +193,13 @@ class DashboardRepository:
                 ).mappings().all()
 
                 current_valid_count = connection.execute(
-                    text("""
+                    text(f"""
                         SELECT COUNT(*)
-                        FROM eairi_transaction_current
-                        WHERE status = 'VALID'
+                        FROM eairi_transaction_current AS current_rows
+                        JOIN eairi_messages AS messages
+                          ON messages.id = current_rows.id
+                        WHERE current_rows.status = 'VALID'
+                          {client_filter}
                     """)
                 ).scalar_one()
 

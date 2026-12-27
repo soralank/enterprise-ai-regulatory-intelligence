@@ -10,6 +10,7 @@ class ValidationResultRepository(Protocol):
         self,
         transactions: list[TransactionInput],
         results: list[TransactionValidationResponse],
+        client_id: str | None = None,
     ) -> None: ...
 
 
@@ -20,7 +21,14 @@ class TransactionValidationService:
     def validate_and_persist(
         self,
         transactions: list[TransactionInput],
+        *,
+        client_id: str | None = None,
     ) -> list[TransactionValidationResponse]:
         results = validate_transactions(transactions)
-        self._repository.save_validation_results(transactions, results)
+        if client_id is None:
+            self._repository.save_validation_results(transactions, results)
+        else:
+            self._repository.save_validation_results(
+                transactions, results, client_id=client_id
+            )
         return results
