@@ -16,6 +16,9 @@ from backend.app.services.investigation_dependencies import (
     get_investigation_repository,
 )
 from backend.app.services.investigation_repository import InvestigationRepository
+from backend.app.services.knowledge_dependencies import (
+    close_knowledge_dependencies,
+)
 from backend.app.services.schema_error_persistence import (
     SchemaErrorPersistenceService,
 )
@@ -26,6 +29,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     yield
+    close_knowledge_dependencies()
     close_investigation_dependencies()
 
 

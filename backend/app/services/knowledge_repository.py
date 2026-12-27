@@ -262,8 +262,111 @@ class KnowledgeRepository:
             ).mappings().all()
 
         return [dict(row) for row in rows]
-    
-    
+
+    def list_documents(
+        self,
+        *,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return document metadata and aggregate chunk counts."""
+
+        offset = (page - 1) * page_size
+        with self._engine.connect() as connection:
+            total_count = connection.execute(
+                text("SELECT COUNT(*) FROM eairi_knowledge_documents")
+            ).scalar_one()
+            rows = connection.execute(
+                text("""
+                    SELECT
+                        documents.id AS document_id,
+                        documents.source_key AS source_key,
+                        documents.document_version AS document_version,
+                        documents.title AS title,
+                        documents.source_uri AS source_uri,
+                        documents.document_type AS document_type,
+                        documents.status AS status,
+                        COUNT(chunks.id) AS chunk_count,
+                        documents.created_at AS created_at,
+                        documents.ingested_at AS ingested_at
+                    FROM eairi_knowledge_documents AS documents
+                    LEFT JOIN eairi_knowledge_chunks AS chunks
+                      ON chunks.document_id = documents.id
+                    GROUP BY documents.id
+                    ORDER BY documents.created_at DESC, documents.id DESC
+                    LIMIT :page_size OFFSET :offset
+                """),
+                {"page_size": page_size, "offset": offset},
+            ).mappings().all()
+
+        return [dict(row) for row in rows], total_count
+
+    def get_document(
+        self,
+        *,
+        document_id: int,
+        chunk_page: int,
+        chunk_page_size: int,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], int]:
+        """Return one document and its paginated chunk metadata."""
+
+        offset = (chunk_page - 1) * chunk_page_size
+        with self._engine.connect() as connection:
+            document = connection.execute(
+                text("""
+                    SELECT
+                        documents.id AS document_id,
+                        documents.source_key AS source_key,
+                        documents.document_version AS document_version,
+                        documents.title AS title,
+                        documents.source_uri AS source_uri,
+                        documents.document_type AS document_type,
+                        documents.status AS status,
+                        COUNT(chunks.id) AS chunk_count,
+                        documents.created_at AS created_at,
+                        documents.ingested_at AS ingested_at
+                    FROM eairi_knowledge_documents AS documents
+                    LEFT JOIN eairi_knowledge_chunks AS chunks
+                      ON chunks.document_id = documents.id
+                    WHERE documents.id = :document_id
+                    GROUP BY documents.id
+                """),
+                {"document_id": document_id},
+            ).mappings().one_or_none()
+
+            if document is None:
+                return None, [], 0
+
+            chunk_count = connection.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM eairi_knowledge_chunks
+                    WHERE document_id = :document_id
+                """),
+                {"document_id": document_id},
+            ).scalar_one()
+            chunks = connection.execute(
+                text("""
+                    SELECT
+                        id AS chunk_id,
+                        chunk_index,
+                        section_path,
+                        content,
+                        token_count,
+                        created_at
+                    FROM eairi_knowledge_chunks
+                    WHERE document_id = :document_id
+                    ORDER BY chunk_index, id
+                    LIMIT :page_size OFFSET :offset
+                """),
+                {
+                    "document_id": document_id,
+                    "page_size": chunk_page_size,
+                    "offset": offset,
+                },
+            ).mappings().all()
+
+        return dict(document), [dict(row) for row in chunks], chunk_count
     
     def get_chunk_ids_for_sections(
         self,

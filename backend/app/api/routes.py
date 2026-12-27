@@ -4,6 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from backend.agents.investigation_agent import InvestigationAgent
 from backend.app.schemas.exceptions import ExceptionListResponse
 from backend.app.schemas.investigation import InvestigationResult
+from backend.app.schemas.knowledge import (
+    KnowledgeDocumentDetailResponse,
+    KnowledgeDocumentListResponse,
+    KnowledgeSearchRequest,
+    KnowledgeSearchResponse,
+)
 from backend.app.schemas.transaction import (
     TransactionBatchInput,
     TransactionInput,
@@ -21,6 +27,10 @@ from backend.app.services.investigation_dependencies import (
 )
 from backend.app.services.exception_list_service import ExceptionListService
 from backend.app.services.investigation_repository import InvestigationRepository
+from backend.app.services.knowledge_base_service import KnowledgeBaseService
+from backend.app.services.knowledge_dependencies import (
+    get_knowledge_base_service,
+)
 from backend.app.services.llm_provider import (
     LLMConfigurationError,
     LLMProviderError,
@@ -39,6 +49,67 @@ from backend.workflows.investigation_graph import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Transactions"])
+
+
+@router.get(
+    "/knowledge/documents",
+    response_model=KnowledgeDocumentListResponse,
+    summary="List knowledge documents",
+    tags=["Knowledge Base"],
+)
+def list_knowledge_documents(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    knowledge_service: KnowledgeBaseService = Depends(
+        get_knowledge_base_service
+    ),
+) -> KnowledgeDocumentListResponse:
+    return knowledge_service.list_documents(
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/knowledge/documents/{document_id}",
+    response_model=KnowledgeDocumentDetailResponse,
+    summary="Get a knowledge document and its chunks",
+    tags=["Knowledge Base"],
+)
+def get_knowledge_document(
+    document_id: int,
+    chunk_page: int = Query(default=1, ge=1),
+    chunk_page_size: int = Query(default=50, ge=1, le=100),
+    knowledge_service: KnowledgeBaseService = Depends(
+        get_knowledge_base_service
+    ),
+) -> KnowledgeDocumentDetailResponse:
+    document = knowledge_service.get_document(
+        document_id=document_id,
+        chunk_page=chunk_page,
+        chunk_page_size=chunk_page_size,
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Knowledge document was not found.",
+        )
+    return document
+
+
+@router.post(
+    "/knowledge/search",
+    response_model=KnowledgeSearchResponse,
+    summary="Search the knowledge corpus",
+    tags=["Knowledge Base"],
+)
+def search_knowledge(
+    request: KnowledgeSearchRequest,
+    knowledge_service: KnowledgeBaseService = Depends(
+        get_knowledge_base_service
+    ),
+) -> KnowledgeSearchResponse:
+    return knowledge_service.search(request)
 
 
 @router.get(
