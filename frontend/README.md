@@ -2,8 +2,10 @@
 
 The frontend is a React, TypeScript, and Vite application. The Exception
 Management page is connected to the existing FastAPI exception-list endpoint;
-Overview and Knowledge Base remain placeholders. Investigation details are
-retrieved by ID; there is no investigation-list endpoint.
+the Knowledge Base browses persisted documents and chunks and searches using
+the existing semantic, keyword, and hybrid retrieval modes. Investigation
+details are retrieved by ID; there is no investigation-list endpoint.
+Knowledge document ingestion is not exposed in the UI.
 
 ## Run locally
 
@@ -40,6 +42,7 @@ src/
   features/
     exceptions/        Exception API types, request, and query hook
     investigations/    Investigation API types, requests, and query hooks
+    knowledge-base/    Document, chunk, and search API types and queries
   lib/                 Shared API client and utilities
   pages/               Route-level pages
   App.tsx              Router entry component
