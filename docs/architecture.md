@@ -217,6 +217,26 @@ current valid rows.
 pgvector will support semantic retrieval of relevant
 synthetic documentation.
 
+### 2.8.1 Fresh PostgreSQL initialization
+
+Alembic requires PostgreSQL 17 and a server installation with pgvector
+available. Configure the application database URL, ensure the target schema is
+empty, and run:
+
+```shell
+alembic upgrade head
+```
+
+For a genuinely empty schema, the online Alembic environment creates the
+legacy regulatory tables and transaction-current database objects required by
+the preserved baseline revisions, then applies the RAG and investigation-job
+migrations. The latest revision validates that baseline schema before marking
+the database current. An unversioned schema containing tables is rejected;
+reconcile it explicitly rather than allowing Alembic to silently adopt it.
+
+The manually created authentication and submission tables are not part of this
+baseline yet; their schema-adoption migration remains a separate milestone.
+
 ## 3. End-to-End Workflow
 
 1. A transaction report is submitted through FastAPI.

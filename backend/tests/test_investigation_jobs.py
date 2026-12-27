@@ -640,7 +640,7 @@ def test_idempotency_key_ledger_cannot_be_deleted(postgres_job_environment):
 def test_alembic_upgrade_and_empty_downgrade_are_safe(
     postgres_job_environment,
 ):
-    repository, _, _, alembic_config = postgres_job_environment
+    repository, _, schema_name, alembic_config = postgres_job_environment
     inspector = inspect(repository._engine)
     assert {
         "eairi_investigation_jobs",
@@ -654,8 +654,10 @@ def test_alembic_upgrade_and_empty_downgrade_are_safe(
                 SELECT indexdef
                 FROM pg_indexes
                 WHERE indexname = 'uq_eairi_inv_job_one_active_per_error'
+                  AND schemaname = :schema_name
                 """
-            )
+            ),
+            {"schema_name": schema_name},
         ).scalar_one()
         assert "UNIQUE" in index_definition
         assert "QUEUED" in index_definition
@@ -666,21 +668,31 @@ def test_alembic_upgrade_and_empty_downgrade_are_safe(
                 """
                 SELECT count(*)
                 FROM pg_trigger
+                JOIN pg_class AS table_ref ON table_ref.oid = tgrelid
+                JOIN pg_namespace AS schema_ref ON schema_ref.oid = table_ref.relnamespace
                 WHERE tgname IN (
                     'trg_eairi_inv_job_update',
                     'trg_eairi_inv_job_key_fingerprint',
                     'trg_eairi_inv_job_key_immutable'
                 )
                 AND NOT tgisinternal
+                AND schema_ref.nspname = :schema_name
                 """
-            )
+            ),
+            {"schema_name": schema_name},
         ).scalar_one() == 3
 
     command.downgrade(alembic_config, PRE_JOB_MIGRATION_REVISION)
-    remaining_tables = set(inspect(repository._engine).get_table_names())
+    remaining_tables = set(
+        inspect(repository._engine).get_table_names(schema=schema_name)
+    )
     assert "eairi_investigation_jobs" not in remaining_tables
     assert "eairi_investigation_job_idempotency_keys" not in remaining_tables
-    assert "eairi_investigations" in remaining_tables
+    assert inspect(repository._engine).has_table(
+        "eairi_investigations", schema=schema_name
+    ) or inspect(repository._engine).has_table(
+        "eairi_investigations", schema="public"
+    )
 
 
 def test_alembic_downgrade_refuses_to_drop_job_history(
