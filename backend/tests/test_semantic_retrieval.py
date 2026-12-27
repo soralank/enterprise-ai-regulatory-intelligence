@@ -1,4 +1,6 @@
 
+from typing import Any
+
 import pytest
 
 from backend.tools.semantic_evidence_retrieval import (
@@ -8,21 +10,22 @@ from backend.tools.semantic_evidence_retrieval import (
 
 class FakeEmbeddingService:
     def embed_text(self, text: str) -> list[float]:
+        self.last_text = text
         return [0.1, 0.2, 0.3]
 
 
 class FakeKnowledgeRepository:
     def __init__(self):
-        self.received_arguments = None
+        self.received_arguments: dict[str, Any] | None = None
         self.closed = False
 
     def search_chunks(
         self,
         *,
-        embedding,
-        similarity_threshold,
-        limit,
-    ):
+        embedding: list[float],
+        similarity_threshold: float,
+        limit: int,
+    ) -> list[dict[str, Any]]:
         self.received_arguments = {
             "embedding": embedding,
             "similarity_threshold": similarity_threshold,
@@ -41,7 +44,7 @@ class FakeKnowledgeRepository:
             }
         ]
 
-    def close(self):
+    def close(self) -> None:
         self.closed = True
 
 
@@ -61,6 +64,7 @@ def test_semantic_retrieval_returns_evidence():
     assert results[0].document_title == "UTI Reporting"
     assert results[0].similarity == 0.65
 
+    assert repository.received_arguments is not None
     assert repository.received_arguments["limit"] == 3
     assert repository.received_arguments["similarity_threshold"] == 0.45
 

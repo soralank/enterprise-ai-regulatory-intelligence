@@ -306,6 +306,29 @@ class KnowledgeRepository:
         return result
 
 
+    def list_completed_chunks(self) -> list[dict[str, Any]]:
+        """Return all chunks belonging to completed knowledge documents."""
+
+        query = text("""
+            SELECT
+                chunks.id AS chunk_id,
+                documents.id AS document_id,
+                documents.title AS document_title,
+                chunks.section_path AS section_path,
+                documents.source_uri AS source_uri,
+                chunks.content AS content
+            FROM eairi_knowledge_chunks AS chunks
+            JOIN eairi_knowledge_documents AS documents
+              ON documents.id = chunks.document_id
+            WHERE documents.status = 'completed'
+            ORDER BY chunks.id
+        """)
+
+        with self._engine.connect() as connection:
+            rows = connection.execute(query).mappings().all()
+
+        return [dict(row) for row in rows]
+
 
     def close(self) -> None:
         self._engine.dispose()

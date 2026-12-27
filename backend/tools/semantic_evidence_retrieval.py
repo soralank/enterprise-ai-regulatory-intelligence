@@ -25,6 +25,7 @@ class SemanticKnowledgeRepository(Protocol):
     def close(self) -> None: ...
 
 
+
 class SemanticEvidenceChunk(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -34,7 +35,16 @@ class SemanticEvidenceChunk(BaseModel):
     section_path: str | None
     source_uri: str | None
     content: str
-    similarity: float = Field(ge=0, le=1)
+
+    # Cosine similarity: semantic retrieval only.
+    similarity: float | None = Field(default=None, ge=0, le=1)
+
+    # Token overlap: keyword retrieval only.
+    keyword_score: float | None = Field(default=None, ge=0, le=1)
+
+    # Reciprocal Rank Fusion score: hybrid retrieval only.
+    rrf_score: float | None = Field(default=None, ge=0)
+
 
 
 class SemanticEvidenceRetriever:
@@ -45,8 +55,14 @@ class SemanticEvidenceRetriever:
         repository: SemanticKnowledgeRepository | None = None,
         embedding_service: QueryEmbeddingProvider | None = None,
     ) -> None:
-        self._repository = repository or KnowledgeRepository()
-        self._embedding_service = embedding_service or EmbeddingService()
+        self._repository = (
+            repository if repository is not None else KnowledgeRepository()
+        )
+        self._embedding_service = (
+            embedding_service
+            if embedding_service is not None
+            else EmbeddingService()
+        )
 
     def retrieve(
         self,

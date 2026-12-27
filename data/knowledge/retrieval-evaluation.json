@@ -12,9 +12,7 @@
   {
     "id": "RAG-002",
     "query": "What could cause a counterparty validation failure?",
-    "expected_sections": [
-      "Counterparty validation"
-    ]
+    "expected_sections": ["Counterparty validation"]
   },
   {
     "id": "RAG-003",
@@ -38,6 +36,120 @@
     "expected_sections": [
       "Corrective action",
       "Exception investigation"
+    ]
+  },
+  {
+    "id": "RAG-006",
+    "query": "What is the purpose of a Unique Transaction Identifier?",
+    "expected_sections": ["Purpose"]
+  },
+  {
+    "id": "RAG-007",
+    "query": "Why must both parties use an identical transaction identifier?",
+    "expected_sections": ["Identifier consistency"]
+  },
+  {
+    "id": "RAG-008",
+    "query": "How can independently generated identifiers lead to reporting mismatches?",
+    "expected_sections": ["Reporting exceptions"]
+  },
+  {
+    "id": "RAG-009",
+    "query": "What information should be checked when investigating a UTI mismatch?",
+    "expected_sections": ["Reporting exceptions"]
+  },
+  {
+    "id": "RAG-010",
+    "query": "Why might a trade repository fail to match reports from two counterparties?",
+    "expected_sections": [
+      "Identifier consistency",
+      "Reporting exceptions"
+    ]
+  },
+  {
+    "id": "RAG-011",
+    "query": "What counterparty information needs validation before a report is submitted?",
+    "expected_sections": ["Counterparty validation"]
+  },
+  {
+    "id": "RAG-012",
+    "query": "How can incorrect counterparty identifiers affect reconciliation?",
+    "expected_sections": ["Counterparty validation"]
+  },
+  {
+    "id": "RAG-013",
+    "query": "Which transaction attributes must remain consistent across a report?",
+    "expected_sections": ["Required data consistency"]
+  },
+  {
+    "id": "RAG-014",
+    "query": "Should instrument details and transaction dates be checked alongside UTI information?",
+    "expected_sections": ["Required data consistency"]
+  },
+  {
+    "id": "RAG-015",
+    "query": "What types of data inconsistency can cause pairing failures?",
+    "expected_sections": [
+      "Counterparty validation",
+      "Required data consistency"
+    ]
+  },
+  {
+    "id": "RAG-016",
+    "query": "How do I determine which field caused a validation exception?",
+    "expected_sections": ["Exception investigation"]
+  },
+  {
+    "id": "RAG-017",
+    "query": "How can an investigator establish where a reporting problem originated?",
+    "expected_sections": ["Exception investigation"]
+  },
+  {
+    "id": "RAG-018",
+    "query": "What should be compared against the submitted transaction information?",
+    "expected_sections": ["Exception investigation"]
+  },
+  {
+    "id": "RAG-019",
+    "query": "Could a reporting exception originate during transformation rather than data capture?",
+    "expected_sections": ["Exception investigation"]
+  },
+  {
+    "id": "RAG-020",
+    "query": "How should investigators determine whether an issue occurred during submission?",
+    "expected_sections": ["Exception investigation"]
+  },
+  {
+    "id": "RAG-021",
+    "query": "What evidence should be retained when proposing a resolution?",
+    "expected_sections": ["Corrective action"]
+  },
+  {
+    "id": "RAG-022",
+    "query": "Why should corrective actions be supported by verified evidence?",
+    "expected_sections": ["Corrective action"]
+  },
+  {
+    "id": "RAG-023",
+    "query": "What should be documented to justify an exception resolution?",
+    "expected_sections": ["Corrective action"]
+  },
+  {
+    "id": "RAG-024",
+    "query": "What checks should happen before recommending a fix for a UTI mismatch?",
+    "expected_sections": [
+      "Reporting exceptions",
+      "Corrective action"
+    ]
+  },
+  {
+    "id": "RAG-025",
+    "query": "How should a team investigate inconsistent transaction reports and document its proposed resolution?",
+    "expected_sections": [
+      "Identifier consistency",
+      "Reporting exceptions",
+      "Exception investigation",
+      "Corrective action"
     ]
   }
 ]
