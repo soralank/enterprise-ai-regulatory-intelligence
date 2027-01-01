@@ -144,7 +144,7 @@ def _create_independent_legacy_submission_fixture(connection, schema_name: str):
             lease_owner VARCHAR(128),
             lease_expires_at TIMESTAMPTZ,
             heartbeat_at TIMESTAMPTZ,
-            fencing_token BIGINT NOT NULL DEFAULT '0',
+            fencing_token BIGINT NOT NULL DEFAULT 0,
             checkpoint_file_id VARCHAR(36),
             checkpoint_record_no BIGINT,
             started_at TIMESTAMPTZ,
@@ -664,7 +664,7 @@ def test_upgrade_rejects_timezone_naive_auth_timestamps_without_converting_data(
 
 
 def test_existing_auth_schema_upgrades_without_losing_client_records(
-    empty_postgres_schema,
+    empty_postgres_schema, capsys,
 ):
     admin_engine, schema_url, schema_name, legacy_schema, alembic_config = (
         empty_postgres_schema
@@ -960,9 +960,45 @@ def test_existing_auth_schema_upgrades_without_losing_client_records(
                 "ON DELETE RESTRICT",
             ),
         )
+        diagnostic_verified = False
         for category, mutation, restoration in canonical_mismatches:
             with admin_engine.begin() as connection:
                 connection.execute(text(mutation))
+            if category == "columns" and not diagnostic_verified:
+                prepare_legacy_submission_schema(
+                    legacy_engine,
+                    source_schema=schema_name,
+                    legacy_schema=legacy_schema,
+                    diagnose=True,
+                )
+                diagnostic_output = capsys.readouterr().out
+                assert "original_filename.normalized_type" in diagnostic_output
+                assert "canonical='TEXT'" in diagnostic_output
+                assert "live='VARCHAR(255)'" in diagnostic_output
+                jobs_diagnostic = diagnostic_output.split(
+                    "TABLE "
+                    f"{schema_name}.eairi_submission_jobs\n",
+                    maxsplit=1,
+                )[1].split(
+                    "TABLE "
+                    f"{schema_name}.eairi_submission_records\n",
+                    maxsplit=1,
+                )[0]
+                fencing_token_signature = (
+                    "'column_name': 'fencing_token', "
+                    "'normalized_type': 'BIGINT', 'nullable': False, "
+                    "'normalized_default': '0', 'identity': None, "
+                    "'computed': None"
+                )
+                assert jobs_diagnostic.count(fencing_token_signature) == 2
+                assert "column field differences:\n    none" in jobs_diagnostic
+                with admin_engine.connect() as connection:
+                    assert connection.execute(text("""
+                        SELECT count(*)
+                        FROM information_schema.schemata
+                        WHERE schema_name LIKE 'eairi_legacy_expected_%'
+                    """)).scalar_one() == 0
+                diagnostic_verified = True
             with pytest.raises(
                 RuntimeError,
                 match=f"does not match the canonical submission schema.*{category}",

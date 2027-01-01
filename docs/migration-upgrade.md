@@ -27,6 +27,14 @@ back before the procedure returns. To move the tables transactionally:
 
     python -m backend.scripts.prepare_legacy_submission_schema --apply
 
+For a field-by-field canonical/live signature report without moving tables:
+
+    python -m backend.scripts.prepare_legacy_submission_schema --diagnose
+
+The diagnostic prints column signatures and full-schema category differences
+for all five tables. It creates the canonical comparison schema inside a
+savepoint and rolls it back before returning.
+
 This moves the five original relations into `eairi_legacy` without renaming
 them. PostgreSQL preserves their rows, indexes, constraints, identity sequence,
 and foreign-key targets.

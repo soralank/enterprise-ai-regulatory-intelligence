@@ -932,7 +932,12 @@ def _create_legacy_submission_family(
         sa.Column("lease_owner", sa.String(128)),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True)),
         sa.Column("heartbeat_at", sa.DateTime(timezone=True)),
-        sa.Column("fencing_token", sa.BigInteger(), server_default="0", nullable=False),
+        sa.Column(
+            "fencing_token",
+            sa.BigInteger(),
+            server_default=sa.text("0"),
+            nullable=False,
+        ),
         sa.Column("checkpoint_file_id", sa.String(36)),
         sa.Column("checkpoint_record_no", sa.BigInteger()),
         sa.Column("started_at", sa.DateTime(timezone=True)),

@@ -12,7 +12,10 @@ import argparse
 import importlib.util
 import re
 from pathlib import Path
+from uuid import uuid4
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -29,6 +32,14 @@ LEGACY_TABLES = (
     "eairi_submission_events",
 )
 TEST_LEGACY_SCHEMA_PATTERN = re.compile(r"eairi_legacy_test_[0-9a-f]{32}\Z")
+COLUMN_SIGNATURE_FIELDS = (
+    "column_name",
+    "normalized_type",
+    "nullable",
+    "normalized_default",
+    "identity",
+    "computed",
+)
 
 
 def prepare_legacy_submission_schema(
@@ -37,8 +48,11 @@ def prepare_legacy_submission_schema(
     source_schema: str | None = None,
     legacy_schema: str = LEGACY_SCHEMA,
     apply: bool = False,
+    diagnose: bool = False,
 ) -> dict[str, int]:
     """Validate the legacy family, then optionally move it transactionally."""
+    if apply and diagnose:
+        raise ValueError("Diagnostic mode cannot be combined with --apply.")
     if legacy_schema != LEGACY_SCHEMA and not TEST_LEGACY_SCHEMA_PATTERN.fullmatch(
         legacy_schema
     ):
@@ -133,9 +147,12 @@ def prepare_legacy_submission_schema(
                     f"The {legacy_schema} schema contains a partial family or the "
                     "source schema still contains legacy tables."
                 )
-            _validate_legacy_family(
-                connection, legacy_schema, source_schema
-            )
+            if diagnose:
+                _diagnose_legacy_family(connection, legacy_schema, source_schema)
+            else:
+                _validate_legacy_family(
+                    connection, legacy_schema, source_schema
+                )
             return _row_counts(connection, quoted_legacy_schema, LEGACY_TABLES)
 
         if source_present != set(LEGACY_TABLES):
@@ -145,7 +162,10 @@ def prepare_legacy_submission_schema(
                 "family."
             )
 
-        _validate_legacy_family(connection, source_schema, source_schema)
+        if diagnose:
+            _diagnose_legacy_family(connection, source_schema, source_schema)
+        else:
+            _validate_legacy_family(connection, source_schema, source_schema)
         counts = _row_counts(connection, quoted_schema, LEGACY_TABLES)
         if not apply:
             return counts
@@ -174,6 +194,118 @@ def _validate_legacy_family(
         )
     finally:
         savepoint.rollback()
+
+
+def _diagnose_legacy_family(
+    connection, family_schema: str, application_schema: str
+) -> None:
+    migration = _load_schema_migration()
+    canonical_schema = f"eairi_legacy_expected_{uuid4().hex}"
+    preparer = connection.dialect.identifier_preparer
+    quoted_schema = preparer.quote(canonical_schema)
+    savepoint = connection.begin_nested()
+    try:
+        target = connection.execute(text("""
+            SELECT current_database(), current_schema(), current_user
+        """)).one()
+        print(
+            "Diagnostic connection: "
+            f"database={target[0]!r}, schema={target[1]!r}, role={target[2]!r}"
+        )
+        connection.execute(text(f"CREATE SCHEMA {quoted_schema}"))
+        operations = Operations(MigrationContext.configure(connection))
+        migration._create_legacy_submission_family(
+            application_schema,
+            legacy_schema=canonical_schema,
+            operations=operations,
+        )
+        canonical = migration._legacy_family_signature(
+            connection, canonical_schema, application_schema
+        )
+        live = migration._legacy_family_signature(
+            connection, family_schema, application_schema
+        )
+        _print_column_diagnostics(family_schema, canonical, live)
+        _print_schema_difference_summary(canonical, live)
+    finally:
+        savepoint.rollback()
+    schema_remains = connection.execute(
+        text("""
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.schemata
+                WHERE schema_name = :schema
+            )
+        """),
+        {"schema": canonical_schema},
+    ).scalar_one()
+    if schema_remains:
+        raise RuntimeError(
+            "The temporary canonical diagnostic schema remained after rollback."
+        )
+
+
+def _print_column_diagnostics(
+    family_schema: str, canonical: dict, live: dict
+) -> None:
+    for table_name in LEGACY_TABLES:
+        print(f"TABLE {family_schema}.{table_name}")
+        print("  canonical column signature:")
+        for signature in canonical[table_name]["columns"]:
+            print(f"    {dict(zip(COLUMN_SIGNATURE_FIELDS, signature))!r}")
+        print("  live column signature:")
+        for signature in live[table_name]["columns"]:
+            print(f"    {dict(zip(COLUMN_SIGNATURE_FIELDS, signature))!r}")
+
+        canonical_columns = {
+            signature[0]: dict(zip(COLUMN_SIGNATURE_FIELDS, signature))
+            for signature in canonical[table_name]["columns"]
+        }
+        live_columns = {
+            signature[0]: dict(zip(COLUMN_SIGNATURE_FIELDS, signature))
+            for signature in live[table_name]["columns"]
+        }
+        differences = []
+        for column_name in sorted(canonical_columns.keys() | live_columns.keys()):
+            canonical_column = canonical_columns.get(column_name)
+            live_column = live_columns.get(column_name)
+            if canonical_column is None or live_column is None:
+                differences.append(
+                    f"    {column_name}: "
+                    f"canonical={'present' if canonical_column else 'missing'}, "
+                    f"live={'present' if live_column else 'missing'}"
+                )
+                continue
+            for field in COLUMN_SIGNATURE_FIELDS[1:]:
+                if canonical_column[field] != live_column[field]:
+                    differences.append(
+                        f"    {column_name}.{field}: "
+                        f"canonical={canonical_column[field]!r}, "
+                        f"live={live_column[field]!r}"
+                    )
+        print("  column field differences:")
+        if differences:
+            print("\n".join(differences))
+        else:
+            print("    none")
+
+
+def _print_schema_difference_summary(canonical: dict, live: dict) -> None:
+    any_difference = False
+    print("Full signature category differences:")
+    for table_name in LEGACY_TABLES:
+        differences = [
+            category
+            for category in canonical[table_name]
+            if canonical[table_name][category] != live[table_name][category]
+        ]
+        if differences:
+            any_difference = True
+        print(f"  {table_name}: {differences or 'none'}")
+    if not any_difference:
+        print(
+            "Result: all five live signatures match canonical; the reported "
+            "mismatch did not reproduce on this connection."
+        )
 
 
 def _load_schema_migration():
@@ -217,10 +349,19 @@ def main() -> None:
             "running the published Alembic revisions."
         )
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--apply",
         action="store_true",
         help="move tables transactionally; default is a read-only check",
+    )
+    mode.add_argument(
+        "--diagnose",
+        action="store_true",
+        help=(
+            "print canonical/live SQLAlchemy column signatures and differences; "
+            "temporary validation DDL is rolled back"
+        ),
     )
     arguments = parser.parse_args()
     url = make_url(settings.database_url)
@@ -228,10 +369,17 @@ def main() -> None:
         raise SystemExit("Legacy submission preparation requires PostgreSQL.")
     engine = create_engine(url, pool_pre_ping=True)
     try:
-        counts = prepare_legacy_submission_schema(engine, apply=arguments.apply)
+        counts = prepare_legacy_submission_schema(
+            engine, apply=arguments.apply, diagnose=arguments.diagnose
+        )
     finally:
         engine.dispose()
-    action = "moved" if arguments.apply else "validated (dry run)"
+    if arguments.apply:
+        action = "moved"
+    elif arguments.diagnose:
+        action = "diagnosed (no persistent changes)"
+    else:
+        action = "validated (dry run)"
     print(f"Legacy submission schema {action}; row counts: {counts}")
 
 
