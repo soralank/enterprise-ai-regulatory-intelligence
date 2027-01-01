@@ -108,7 +108,12 @@ def test_argon2id_password_and_server_side_session_lifecycle(tmp_path):
             stored_token = connection.execute(
                 text("SELECT session_token_hash FROM eairi_auth_sessions")
             ).scalar_one()
+            session_identity = connection.execute(
+                text("SELECT user_id, credential_id FROM eairi_auth_sessions")
+            ).one()
         assert bytes(stored_token) != raw_token.encode()
+        assert session_identity.user_id is None
+        assert session_identity.credential_id is not None
 
         service.logout(raw_token)
         assert service.authenticate(raw_token) is None

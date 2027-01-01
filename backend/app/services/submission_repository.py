@@ -35,7 +35,7 @@ class SubmissionRepository:
             connection.execute(
                 text(
                     """
-                    INSERT INTO eairi_submissions
+                    INSERT INTO eairi_transaction_submissions
                         (submission_id, client_id, source_channel, file_name,
                          file_format, storage_key, sha256, byte_size, status)
                     VALUES
@@ -60,7 +60,7 @@ class SubmissionRepository:
             connection.execute(
                 text(
                     """
-                    UPDATE eairi_submissions
+                    UPDATE eairi_transaction_submissions
                     SET status = 'PROCESSING',
                         processing_started_at = :now,
                         error_message = NULL
@@ -81,7 +81,7 @@ class SubmissionRepository:
             connection.execute(
                 text(
                     """
-                    INSERT INTO eairi_submission_items
+                    INSERT INTO eairi_transaction_submission_items
                         (submission_id, row_number, message_id, status, errors)
                     VALUES
                         (:submission_id, :row_number, :message_id, :status,
@@ -112,7 +112,7 @@ class SubmissionRepository:
             connection.execute(
                 text(
                     """
-                    UPDATE eairi_submissions
+                    UPDATE eairi_transaction_submissions
                     SET status = 'COMPLETED', total_rows = :total_rows,
                         valid_rows = :valid_rows, invalid_rows = :invalid_rows,
                         completed_at = :now, error_message = NULL
@@ -133,7 +133,7 @@ class SubmissionRepository:
             connection.execute(
                 text(
                     """
-                    UPDATE eairi_submissions
+                    UPDATE eairi_transaction_submissions
                     SET status = 'FAILED', error_message = :message,
                         completed_at = :now
                     WHERE submission_id = :submission_id
@@ -169,7 +169,7 @@ class SubmissionRepository:
             row = connection.execute(
                 text(
                     f"SELECT * "
-                    f"FROM eairi_submissions WHERE submission_id = :submission_id"
+                    f"FROM eairi_transaction_submissions WHERE submission_id = :submission_id"
                     f"{where_client}"
                 ),
                 submission_parameters,
@@ -178,7 +178,7 @@ class SubmissionRepository:
                 return None
             item_count = connection.execute(
                 text(
-                    "SELECT count(*) FROM eairi_submission_items "
+                    "SELECT count(*) FROM eairi_transaction_submission_items "
                     "WHERE submission_id = :submission_id"
                 ),
                 {"submission_id": submission_id},
@@ -187,7 +187,7 @@ class SubmissionRepository:
                 text(
                     """
                     SELECT row_number, status, errors
-                    FROM eairi_submission_items
+                    FROM eairi_transaction_submission_items
                     WHERE submission_id = :submission_id
                     ORDER BY row_number
                     OFFSET :offset LIMIT :page_size
@@ -225,13 +225,13 @@ class SubmissionRepository:
             parameters["client_id"] = client_id
         with self._engine.connect() as connection:
             total_count = connection.execute(
-                text(f"SELECT count(*) FROM eairi_submissions {where_client}"),
+                text(f"SELECT count(*) FROM eairi_transaction_submissions {where_client}"),
                 parameters,
             ).scalar_one()
             rows = connection.execute(
                 text(
                     f"""
-                    SELECT * FROM eairi_submissions {where_client}
+                    SELECT * FROM eairi_transaction_submissions {where_client}
                     ORDER BY created_at DESC, submission_id DESC
                     OFFSET :offset LIMIT :page_size
                     """

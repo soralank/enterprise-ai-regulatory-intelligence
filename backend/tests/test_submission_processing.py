@@ -41,52 +41,74 @@ def submission_service(monkeypatch, tmp_path):
 
     admin_engine = create_engine(base_url, pool_pre_ping=True)
     schema_name = f"submission_test_{uuid4().hex}"
-    with admin_engine.begin() as connection:
-        connection.execute(CreateSchema(schema_name))
-    query = dict(base_url.query)
-    query["options"] = f"-csearch_path={schema_name},public"
-    schema_url = str(base_url.set(query=query))
-    monkeypatch.setattr(settings, "database_url", schema_url)
-
-    alembic_config = Config(str(ROOT / "alembic.ini"))
-    alembic_config.cmd_opts = SimpleNamespace(
-        cmd=(command.upgrade, ["revision"], ["sql", "tag"])
-    )
-    command.upgrade(alembic_config, "head")
-
-    migration_engine = create_engine(schema_url, pool_pre_ping=True)
-    with migration_engine.begin() as connection:
-        connection.execute(
-            text(
-                "INSERT INTO eairi_clients "
-                "(client_id, display_name, status) "
-                "VALUES ('submission-client', 'Submission Client', 'ACTIVE')"
-            )
-        )
-        connection.execute(
-            text(
-                "INSERT INTO eairi_clients "
-                "(client_id, display_name, status) "
-                "VALUES ('submission-client-b', 'Submission Client B', 'ACTIVE')"
-            )
-        )
-    migration_engine.dispose()
-
-    submissions = SubmissionRepository(schema_url)
-    transactions = InvestigationRepository(schema_url)
-    service = SubmissionProcessingService(
-        submissions=submissions,
-        transactions=transactions,
-        file_store=SubmissionFileStore(tmp_path / "private-submissions"),
-    )
+    legacy_schema = f"eairi_legacy_test_{uuid4().hex}"
+    schema_created = False
+    legacy_schema_created = False
+    submissions = None
+    transactions = None
     try:
+        with admin_engine.begin() as connection:
+            connection.execute(CreateSchema(schema_name))
+        schema_created = True
+        query = dict(base_url.query)
+        query["options"] = f"-csearch_path={schema_name},public"
+        schema_url = str(base_url.set(query=query))
+        monkeypatch.setattr(settings, "database_url", schema_url)
+
+        alembic_config = Config(str(ROOT / "alembic.ini"))
+        alembic_config.cmd_opts = SimpleNamespace(
+            cmd=(command.upgrade, ["revision"], ["sql", "tag"])
+        )
+        alembic_config.attributes["eairi_test_legacy_schema"] = legacy_schema
+        command.upgrade(alembic_config, "head")
+        legacy_schema_created = True
+
+        migration_engine = create_engine(schema_url, pool_pre_ping=True)
+        try:
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO eairi_clients "
+                        "(client_id, display_name, status) "
+                        "VALUES ('submission-client', 'Submission Client', 'ACTIVE')"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO eairi_clients "
+                        "(client_id, display_name, status) "
+                        "VALUES ('submission-client-b', 'Submission Client B', 'ACTIVE')"
+                    )
+                )
+        finally:
+            migration_engine.dispose()
+
+        submissions = SubmissionRepository(schema_url)
+        transactions = InvestigationRepository(schema_url)
+        service = SubmissionProcessingService(
+            submissions=submissions,
+            transactions=transactions,
+            file_store=SubmissionFileStore(tmp_path / "private-submissions"),
+        )
         yield service
     finally:
-        submissions.close()
-        transactions.close()
-        with admin_engine.begin() as connection:
-            connection.execute(DropSchema(schema_name, cascade=True))
-        admin_engine.dispose()
+        try:
+            if submissions is not None:
+                submissions.close()
+            if transactions is not None:
+                transactions.close()
+            if schema_created or legacy_schema_created:
+                with admin_engine.begin() as connection:
+                    if legacy_schema_created:
+                        connection.execute(
+                            DropSchema(
+                                legacy_schema, cascade=True, if_exists=True
+                            )
+                        )
+                    if schema_created:
+                        connection.execute(DropSchema(schema_name, cascade=True))
+        finally:
+            admin_engine.dispose()
 
 
 def test_csv_processing_persists_status_rows_errors_and_original(

@@ -1,5 +1,15 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import AwareDatetime, BaseModel, Field
 
 from backend.agents.investigation_agent import InvestigationAgent
@@ -16,6 +26,11 @@ from backend.app.schemas.transaction import (
     TransactionBatchInput,
     TransactionInput,
     TransactionPreviewResponse,
+)
+from backend.app.schemas.submission import (
+    SubmissionDetail,
+    SubmissionListResponse,
+    SubmissionSummary,
 )
 from backend.app.schemas.validation import (
     TransactionValidationResponse,
@@ -61,6 +76,13 @@ from backend.app.services.uti_generation import (
     UTIGenerationRateLimitExceeded,
     generate_uti,
 )
+from backend.app.services.submission_dependencies import (
+    get_submission_processing_service,
+)
+from backend.app.services.submission_processing import (
+    SubmissionContentError,
+    SubmissionProcessingService,
+)
 from backend.workflows.investigation_graph import (
     InvestigationOutputValidationError,
     InvestigationRetriesExhausted,
@@ -73,6 +95,7 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 auth_router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
+MAX_UPLOAD_BYTES = settings.submission_max_bytes
 
 
 class LoginRequest(BaseModel):
@@ -375,6 +398,111 @@ def get_investigation(
             detail="Investigation was not found.",
         )
     return result
+
+
+@router.post(
+    "/submissions",
+    response_model=SubmissionDetail,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Submissions"],
+)
+def create_submission(
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+    submission_service: SubmissionProcessingService = Depends(
+        get_submission_processing_service
+    ),
+) -> SubmissionDetail:
+    if user.role == "PLATFORM_ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Choose a client account before submitting transaction files.",
+        )
+
+    try:
+        chunks = []
+        byte_size = 0
+        while True:
+            chunk = file.file.read(1024 * 1024)
+            if not chunk:
+                break
+            byte_size += len(chunk)
+            if byte_size > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail="The uploaded file exceeds the configured size limit.",
+                )
+            chunks.append(chunk)
+        return SubmissionDetail.model_validate(
+            submission_service.submit_bytes(
+                client_id=user.client_id,
+                file_name=file.filename or "",
+                content=b"".join(chunks),
+                source_channel="WEB_PORTAL",
+            )
+        )
+    except SubmissionContentError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
+    finally:
+        file.file.close()
+
+
+@router.get(
+    "/submissions",
+    response_model=SubmissionListResponse,
+    tags=["Submissions"],
+)
+def list_submissions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    user: AuthenticatedUser = Depends(get_current_user),
+    submission_service: SubmissionProcessingService = Depends(
+        get_submission_processing_service
+    ),
+) -> SubmissionListResponse:
+    items, total_count = submission_service.list_submissions(
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
+        page=page,
+        page_size=page_size,
+    )
+    return SubmissionListResponse(
+        items=[SubmissionSummary.model_validate(item) for item in items],
+        page=page,
+        page_size=page_size,
+        total_count=total_count,
+        total_pages=(total_count + page_size - 1) // page_size,
+    )
+
+
+@router.get(
+    "/submissions/{submission_id}",
+    response_model=SubmissionDetail,
+    tags=["Submissions"],
+)
+def get_submission(
+    submission_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+    user: AuthenticatedUser = Depends(get_current_user),
+    submission_service: SubmissionProcessingService = Depends(
+        get_submission_processing_service
+    ),
+) -> SubmissionDetail:
+    submission = submission_service.get_submission(
+        submission_id,
+        client_id=None if user.role == "PLATFORM_ADMIN" else user.client_id,
+        page=page,
+        page_size=page_size,
+    )
+    if submission is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Submission was not found.",
+        )
+    return SubmissionDetail.model_validate(submission)
 
 
 @router.post(

@@ -34,3 +34,6 @@ the web upload endpoint.
 Apply the Alembic head before enabling the endpoints. Configure the submission
 storage directory on a private persistent volume in deployments so originals
 remain available across application restarts.
+
+For the existing database’s legacy submission tables, follow
+[`migration-upgrade.md`](migration-upgrade.md) before applying the Alembic head.

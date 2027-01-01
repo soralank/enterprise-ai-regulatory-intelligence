@@ -6,7 +6,9 @@
 Client and administrator access uses local email/password credentials. Password
 verifiers use Argon2id. The backend issues an opaque 12-hour session token in an
 HttpOnly, SameSite=Lax cookie and stores only its SHA-256 digest. Production
-cookies are Secure. Logout revokes the server-side session.
+cookies are Secure. Each password session references its password credential;
+authentication checks that credential is still active and unexpired. Logout
+revokes the server-side session.
 
 Accounts and memberships are provisioned from the backend with
 `python -m backend.scripts.provision_auth_user`; there is no public account

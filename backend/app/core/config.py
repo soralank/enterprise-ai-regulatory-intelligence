@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://postgres:postgres@localhost:5432/regulatory_ai"
     )
+    submission_storage_dir: str = "data/submissions"
+    submission_max_bytes: int = 25 * 1024 * 1024
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-4-5"
     openai_api_key: SecretStr | None = None

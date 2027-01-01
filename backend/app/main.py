@@ -20,6 +20,7 @@ from backend.app.services.auth_dependencies import (
     get_authentication_service,
     get_current_user,
 )
+from backend.app.services.authentication import SESSION_COOKIE_NAME
 from backend.app.services.investigation_dependencies import (
     close_investigation_dependencies,
     get_investigation_repository,
@@ -31,6 +32,9 @@ from backend.app.services.knowledge_dependencies import (
 from backend.app.services.schema_error_persistence import (
     SchemaErrorPersistenceService,
 )
+from backend.app.services.submission_dependencies import (
+    close_submission_dependencies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +44,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     yield
     close_dashboard_dependencies()
     close_knowledge_dependencies()
+    close_submission_dependencies()
     close_investigation_dependencies()
     close_authentication_dependencies()
 

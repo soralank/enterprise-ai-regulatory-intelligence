@@ -557,6 +557,124 @@ class InvestigationRepository:
                         {"message_id": message_id},
                     )
 
+    def save_submission_results(
+        self,
+        *,
+        submission_id: str,
+        client_id: str,
+        rows: Sequence[
+            tuple[
+                int,
+                TransactionInput | None,
+                TransactionValidationResponse | None,
+                list[dict[str, str | None]],
+            ]
+        ],
+    ) -> tuple[int, int, int]:
+        """Persist validation outcomes, source-row links, and final status atomically."""
+        valid_rows = 0
+        invalid_rows = 0
+        received_at = datetime.now(timezone.utc)
+        with self._engine.begin() as connection:
+            for row_number, transaction, result, structural_errors in rows:
+                message_id = None
+                errors = structural_errors
+                if transaction is not None and result is not None:
+                    transaction_data = transaction.model_dump()
+                    message_values = {
+                        **transaction_data,
+                        "client_id": client_id,
+                        "raw_payload": json.dumps(
+                            transaction.model_dump(mode="json"),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                        "status": result.status,
+                        "received_ts": received_at,
+                    }
+                    message_id = connection.execute(
+                        insert(_messages)
+                        .values(**message_values)
+                        .returning(_messages.c.id)
+                    ).scalar_one()
+                    if result.exceptions:
+                        connection.execute(
+                            insert(_message_errors),
+                            [
+                                {
+                                    "message_id": message_id,
+                                    "exception_id": error.exception_id,
+                                    "error_code": error.code.value,
+                                    "severity": error.severity.value,
+                                    "field": error.field,
+                                    "error_description": error.message,
+                                    "created_ts": received_at,
+                                }
+                                for error in result.exceptions
+                            ],
+                        )
+                    if result.status == "VALID":
+                        connection.execute(
+                            _INSERT_CURRENT_TRANSACTION,
+                            {"message_id": message_id},
+                        )
+                    errors = [
+                        {
+                            "code": error.code.value,
+                            "field": error.field,
+                            "message": error.message,
+                        }
+                        for error in result.exceptions
+                    ]
+                    row_status = result.status
+                else:
+                    row_status = "INVALID"
+
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO eairi_transaction_submission_items
+                            (submission_id, row_number, message_id, status, errors)
+                        VALUES
+                            (:submission_id, :row_number, :message_id, :status,
+                             CAST(:errors AS jsonb))
+                        """
+                    ),
+                    {
+                        "submission_id": submission_id,
+                        "row_number": row_number,
+                        "message_id": message_id,
+                        "status": row_status,
+                        "errors": json.dumps(errors),
+                    },
+                )
+                if row_status == "VALID":
+                    valid_rows += 1
+                else:
+                    invalid_rows += 1
+
+            connection.execute(
+                text(
+                    """
+                    UPDATE eairi_transaction_submissions
+                    SET status = 'COMPLETED', total_rows = :total_rows,
+                        valid_rows = :valid_rows, invalid_rows = :invalid_rows,
+                        completed_at = :now, error_message = NULL
+                    WHERE submission_id = :submission_id
+                      AND client_id = :client_id
+                    """
+                ),
+                {
+                    "submission_id": submission_id,
+                    "client_id": client_id,
+                    "total_rows": len(rows),
+                    "valid_rows": valid_rows,
+                    "invalid_rows": invalid_rows,
+                    "now": received_at,
+                },
+            )
+        return len(rows), valid_rows, invalid_rows
+
     def save_schema_invalid_messages(
         self,
         messages: Sequence[SchemaInvalidMessage],

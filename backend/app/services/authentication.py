@@ -47,7 +47,8 @@ class AuthenticationService:
                 text(
                     """
                     SELECT u.user_id, u.subject AS email, m.role, m.client_id,
-                           c.display_name, cred.secret_verifier
+                           c.display_name, cred.credential_id,
+                           cred.secret_verifier
                     FROM eairi_auth_users AS u
                     JOIN eairi_client_memberships AS m ON m.user_id = u.user_id
                     JOIN eairi_clients AS c ON c.client_id = m.client_id
@@ -92,14 +93,14 @@ class AuthenticationService:
                         (session_id, client_id, user_id, credential_id,
                          auth_method, session_token_hash, issued_at, expires_at)
                     VALUES
-                        (:session_id, :client_id, :user_id, NULL,
+                        (:session_id, :client_id, NULL, :credential_id,
                          'PASSWORD', :token_hash, :issued_at, :expires_at)
                     """
                 ),
                 {
                     "session_id": str(uuid4()),
                     "client_id": row["client_id"],
-                    "user_id": row["user_id"],
+                    "credential_id": row["credential_id"],
                     "token_hash": self._token_digest(raw_token),
                     "issued_at": issued_at,
                     "expires_at": issued_at + SESSION_LIFETIME,
@@ -130,13 +131,22 @@ class AuthenticationService:
                     SELECT u.user_id, u.subject AS email, m.role, s.client_id,
                            c.display_name
                     FROM eairi_auth_sessions AS s
-                    JOIN eairi_auth_users AS u ON u.user_id = s.user_id
+                    JOIN eairi_client_credentials AS cred
+                      ON cred.credential_id = s.credential_id
+                     AND cred.client_id = s.client_id
+                    JOIN eairi_auth_users AS u
+                      ON u.user_id = cred.credential_ref
+                     AND u.issuer = 'local'
                     JOIN eairi_client_memberships AS m
                       ON m.user_id = u.user_id AND m.client_id = s.client_id
                     JOIN eairi_clients AS c ON c.client_id = s.client_id
                     WHERE s.session_token_hash = :token_hash
                       AND s.revoked_at IS NULL
                       AND s.expires_at > :now
+                      AND s.auth_method = 'PASSWORD'
+                      AND cred.auth_method = 'PASSWORD'
+                      AND cred.status = 'ACTIVE'
+                      AND (cred.expires_at IS NULL OR cred.expires_at > :now)
                       AND u.status = 'ACTIVE'
                       AND m.status = 'ACTIVE'
                       AND c.status = 'ACTIVE'
